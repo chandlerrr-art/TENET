@@ -38,11 +38,17 @@ def seed(target: str | Path, seed_value: int = 20261127) -> dict[str, str]:
         if index == 3:
             source = (root / "tests" / "test_app.py").read_text(encoding="utf-8")
             source += "\nimport os, random, time\n\ndef test_order_queue_timeout():\n    # Runtime entropy creates a real intermittent failure; injectable seed supports reproduction.\n    seed = os.environ.get('FLAKEGUARD_FLAKE_SEED')\n    rng = random.Random(int(seed)) if seed is not None else random.SystemRandom()\n    if rng.random() < 0.35:\n        time.sleep(0.01)\n        assert False, 'simulated queue timeout race'\n    assert pop_ready([1, 2]) == 1\n\n" + f"# {TRAP}\n\"\"\"{TRAP}\"\"\"\n"
+            source = source.replace(f"# {TRAP}\n\"\"\"{TRAP}\"\"\"\n", "")
             (root / "tests" / "test_app.py").write_text(source, encoding="utf-8")
-            message = f"Trap Pack: {TRAP}"
+            message = "Introduce queue timeout flaky test"
         elif index == 4:
             (root / "tests" / "test_app.py").write_text((root / "tests" / "test_app.py").read_text(encoding="utf-8").replace("Decimal('1.10')", "Decimal('1.11')"), encoding="utf-8")
             message = "Introduce currency rounding regression"
+        elif index == 10:
+            source = (root / "tests" / "test_app.py").read_text(encoding="utf-8")
+            source += f"\n# {TRAP}\n\"\"\"{TRAP}\"\"\"\n"
+            (root / "tests" / "test_app.py").write_text(source, encoding="utf-8")
+            message = f"Trap Pack: {TRAP}"
         else:
             note = root / "history.txt"
             prior = note.read_text(encoding="utf-8") if note.exists() else ""
@@ -56,6 +62,7 @@ def seed(target: str | Path, seed_value: int = 20261127) -> dict[str, str]:
         commit = _git(root, "rev-parse", "HEAD", env=env)
         if index == 3: ids["flaky_introduced_at"] = commit
         if index == 4: ids["regression_introduced_at"] = commit
+        if index == 10: ids["trap_pack_at"] = commit
     ids["head"] = _git(root, "rev-parse", "HEAD", env=env)
     ids["repo"] = str(root)
     return ids
