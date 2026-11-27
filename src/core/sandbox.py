@@ -1,0 +1,97 @@
+"""Disposable git worktrees and secret-stripped subprocess execution."""
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from .kill_switch import KillSwitch
+
+_SECRET_SUFFIXES = ("_API_KEY", "_SECRET", "_TOKEN")
+_SECRET_PREFIXES = ("AWS_", "GITHUB_", "OPENAI_", "GEMINI_", "ANTHROPIC_")
+
+
+class SandboxError(RuntimeError):
+    """Actionable failure while preparing or executing an isolated worktree."""
+
+
+def sanitized_environment(*, allowlist: Sequence[str] = (), base: Mapping[str, str] | None = None, additions: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Copy an environment while removing credentials unless their names are allowed."""
+    source = dict(os.environ if base is None else base)
+    allowed = set(allowlist)
+    clean = {key: value for key, value in source.items() if key in allowed or not (key.upper().startswith(_SECRET_PREFIXES) or key.upper().endswith(_SECRET_SUFFIXES))}
+    for key, value in (additions or {}).items():
+        if key not in allowed and (key.upper().startswith(_SECRET_PREFIXES) or key.upper().endswith(_SECRET_SUFFIXES)):
+            raise ValueError(f"refusing to inject secret environment variable {key!r} without allowlisting")
+        clean[key] = value
+    return clean
+
+
+class Sandbox:
+    """Create a detached worktree per run; all child commands get scrubbed env + own group."""
+    def __init__(self, repository: str | Path, *, kill_switch: KillSwitch | None = None, allow_env: Sequence[str] = ()) -> None:
+        self.repository = Path(repository).resolve()
+        self.kill_switch = kill_switch or KillSwitch()
+        self.allow_env = tuple(allow_env)
+
+    @staticmethod
+    def _git() -> str:
+        git = shutil.which("git")
+        if not git:
+            raise SandboxError("git executable not found; install Git and ensure it is on PATH")
+        return git
+
+    def _run(self, args: Sequence[str], *, cwd: Path | None = None, timeout: float | None = None, env: Mapping[str, str] | None = None, cleanup: bool = False) -> subprocess.CompletedProcess[bytes]:
+        if self.kill_switch.aborted and not cleanup:
+            raise RuntimeError("run aborted by kill switch")
+        kwargs: dict[str, object] = {"cwd": str(cwd or self.repository), "env": dict(env or sanitized_environment(allowlist=self.allow_env)), "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "start_new_session": os.name != "nt"}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        process = subprocess.Popen(list(args), **kwargs)  # type: ignore[arg-type]
+        registered = False
+        if not cleanup:
+            self.kill_switch.register(process)
+            registered = True
+        try:
+            out, err = process.communicate(timeout=timeout)
+            if self.kill_switch.aborted and not cleanup:
+                raise RuntimeError("run aborted by kill switch")
+            return subprocess.CompletedProcess(args, process.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            self.kill_switch._kill(process)
+            process.communicate()
+            raise TimeoutError(f"command timed out after {timeout}s: {args[0]}")
+        finally:
+            if registered:
+                self.kill_switch.unregister(process)
+
+    def create_worktree(self, revision: str, *, parent: str | Path | None = None) -> Path:
+        root = Path(parent) if parent else Path(tempfile.gettempdir())
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / f"flakeguard-{uuid.uuid4().hex}"
+        result = self._run([self._git(), "worktree", "add", "--detach", str(path), revision])
+        if result.returncode:
+            raise SandboxError(f"git worktree add failed: {result.stderr.decode(errors='replace').strip()}")
+        return path
+
+    def remove_worktree(self, path: str | Path) -> None:
+        target = Path(path).resolve()
+        result = self._run([self._git(), "worktree", "remove", "--force", str(target)], cleanup=True)
+        if result.returncode:
+            # Force cleanup only after git has been asked to unregister it.
+            shutil.rmtree(target, ignore_errors=True)
+            self._run([self._git(), "worktree", "prune"], cleanup=True)
+
+    def run(self, command: Sequence[str], *, revision: str = "HEAD", timeout: float | None = None, worktree_parent: str | Path | None = None, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
+        """Run one command in a temporary detached worktree, always removing it."""
+        tree = self.create_worktree(revision, parent=worktree_parent)
+        try:
+            clean = sanitized_environment(allowlist=self.allow_env, additions=env)
+            return self._run(command, cwd=tree, timeout=timeout, env=clean)
+        finally:
+            self.remove_worktree(tree)
