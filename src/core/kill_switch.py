@@ -40,6 +40,19 @@ class KillSwitch:
 
     def register(self, process: subprocess.Popen[bytes]) -> None:
         with self._lock:
+            if os.name != "nt" and process.poll() is None:
+                # killpg(pid, ...) is safe only when the worker created its own
+                # session/process group. Reject unsafe registrations instead of
+                # silently falling back to killing just the direct child.
+                try:
+                    process_group = os.getpgid(process.pid)
+                except ProcessLookupError:
+                    process_group = process.pid
+                if process_group != process.pid:
+                    raise ValueError(
+                        "registered workers must be process-group leaders; "
+                        "spawn them with start_new_session=True"
+                    )
             if self.aborted:
                 self._kill(process)
                 raise RuntimeError("run aborted by kill switch")

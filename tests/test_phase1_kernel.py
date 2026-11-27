@@ -83,6 +83,18 @@ def test_kill_switch_kills_process_group_without_orphan(tmp_path: Path) -> None:
     assert not alive, f"child process {child_pid} survived process-tree cancellation"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group invariant")
+def test_kill_switch_rejects_process_outside_its_own_group() -> None:
+    switch = KillSwitch()
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        with pytest.raises(ValueError, match="start_new_session=True"):
+            switch.register(proc)
+    finally:
+        proc.kill()
+        proc.wait(timeout=2)
+
+
 def test_fixture_generator_contract(tmp_path: Path) -> None:
     script = ROOT / "scripts" / "seed_fixture_repo.py"
     repo = tmp_path / "fixture"
