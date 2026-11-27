@@ -186,9 +186,11 @@ class GeminiAdapter:
         self.client = client
 
     def complete(self, *, model: str, system: str, prompt: str) -> ProviderResponse:
+        response_schema = ActionProposal.model_json_schema()
+        response_schema.pop("additionalProperties", None)
         config = {
             "response_mime_type": "application/json",
-            "response_schema": ActionProposal,
+            "response_schema": response_schema,
             "system_instruction": system,
             "temperature": 0.0,
         }

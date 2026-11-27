@@ -161,7 +161,9 @@ def test_gemini_and_openai_compat_use_constrained_structured_schemas() -> None:
     ).diagnose(_sprt(), _bisect(), nodeid="tests/test_app.py::test_order_queue_timeout")
     config = gemini_client.calls[0]["config"]
     assert config["response_mime_type"] == "application/json"
-    assert config["response_schema"] is ActionProposal
+    assert config["response_schema"]["type"] == "object"
+    assert "additionalProperties" not in config["response_schema"]
+    assert set(config["response_schema"]["required"]) == set(ActionProposal.model_fields)
     assert gemini_report.prompt_tokens == 123 and gemini_report.completion_tokens == 45
     assert gemini_report.pricing_configured and gemini_report.estimated_cost_usd > 0
 
