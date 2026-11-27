@@ -18,6 +18,7 @@ from src.engine.sprt import SPRTResult
 
 
 _BRANCH = re.compile(r"^agent/quarantine-[a-z0-9_-]+$")
+_TEST_PATH = re.compile(r"^tests/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.py$")
 
 
 class PolicyDecision(BaseModel):
@@ -136,7 +137,7 @@ class PolicyGate:
             violations.append("Path & Branch Jail: target branch must match agent/quarantine-[a-z0-9_-]+ and cannot be main/master")
 
         relative = proposal.target_test_file
-        if (not relative or "\x00" in relative or "\\" in relative or ":" in relative or
+        if (not relative or not _TEST_PATH.fullmatch(relative) or "\x00" in relative or "\\" in relative or ":" in relative or
                 PurePosixPath(relative).is_absolute() or
                 any(part in {"..", ".", ""} for part in relative.split("/")) or
                 not relative.startswith("tests/") or not relative.endswith(".py")):
@@ -153,7 +154,7 @@ class PolicyGate:
             resolved_file = candidate.resolve(strict=True)
             resolved_file.relative_to(resolved_root)
             resolved_file.relative_to(resolved_tests)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             violations.append("Path & Branch Jail: target is missing or resolves outside the worktree tests/ directory")
             return self._decision(False, violations, branch, None, relative, None,
                                   classification, bisect_classification)
@@ -161,7 +162,8 @@ class PolicyGate:
             violations.append("target must be a regular Python source file within the configured size limit")
             return self._decision(False, violations, branch, None, relative, None,
                                   classification, bisect_classification)
-        if not proposal.target_function_name.isidentifier() or proposal.target_function_name.startswith("_"):
+        if (not proposal.target_function_name.isascii() or not proposal.target_function_name.isidentifier() or
+                proposal.target_function_name.startswith("_")):
             violations.append("target_function_name must be a public Python identifier")
             return self._decision(False, violations, branch, None, relative, None,
                                   classification, bisect_classification)

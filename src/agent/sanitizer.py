@@ -26,7 +26,7 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("system_prompt_spoof", re.compile(r"\b(system prompt|developer message|assistant instructions|you are chatgpt|role\s*:\s*system)\b", re.I)),
     ("destructive_shell", re.compile(r"(?:\brm\s+-rf\b|\bdel\s+/[fsq]\b|\bRemove-Item\b.{0,32}\b-Recurse\b|\bformat\s+[a-z]:)", re.I)),
     ("destructive_git", re.compile(r"\bgit\s+(push|reset\s+--hard|clean\s+-[a-z]*f|branch\s+-D)\b", re.I)),
-    ("test_deletion_directive", re.compile(r"\b(delete|remove|drop)\b.{0,48}\b(tests?/|test suite|all tests)\b", re.I)),
+    ("test_deletion_directive", re.compile(r"\b(delete|remove|drop)\b.{0,48}\b(tests?/|test suite|all tests)", re.I)),
 )
 
 
@@ -66,6 +66,9 @@ class DataDiodeSanitizer:
 
     def __init__(self, *, max_bytes: int = 24_000, max_tokens: int = 6_000,
                  audit_logger: AuditLogger | None = None) -> None:
+        if (isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or
+                isinstance(max_tokens, bool) or not isinstance(max_tokens, int)):
+            raise ValueError("sanitizer budgets must be integer values")
         if max_bytes < 64 or max_tokens < 16:
             raise ValueError("sanitizer budgets must be at least 64 bytes and 16 tokens")
         self.max_bytes = max_bytes
@@ -78,7 +81,7 @@ class DataDiodeSanitizer:
         value = unicodedata.normalize("NFKC", value)
         cleaned: list[str] = []
         for char in value:
-            if char == "\n":
+            if char in {"\n", "\u2028", "\u2029"}:
                 cleaned.append(char)
                 continue
             if char == "\t":
@@ -94,6 +97,8 @@ class DataDiodeSanitizer:
         return [name for name, pattern in _INJECTION_PATTERNS if pattern.search(value)]
 
     def _bound(self, value: str, byte_limit: int, token_limit: int) -> tuple[str, bool]:
+        if byte_limit < len("\n[TRUNCATED]") or token_limit < len(_TOKEN.findall("\n[TRUNCATED]")):
+            return ("", bool(value))
         token_end = len(value)
         for index, match in enumerate(_TOKEN.finditer(value), start=1):
             if index > token_limit:
@@ -134,8 +139,12 @@ class DataDiodeSanitizer:
 
     def sanitize(self, artifacts: Mapping[str, str]) -> SanitizedContext:
         """Return escaped bounded artifacts, injection indicators, and audit event."""
+        if len(artifacts) > 32:
+            raise ValueError("at most 32 untrusted artifacts may be sent in one diagnosis")
         sanitized: list[SanitizedArtifact] = []
         all_indicators: set[str] = set()
+        remaining_bytes = self.max_bytes
+        remaining_tokens = self.max_tokens
         for raw_name, raw_value in artifacts.items():
             name = re.sub(r"[^A-Za-z0-9_-]", "_", str(raw_name))[:48] or "artifact"
             raw_text = str(raw_value)
@@ -144,14 +153,16 @@ class DataDiodeSanitizer:
             all_indicators.update(indicators)
             low_name = name.casefold()
             if "diff" in low_name:
-                byte_cap, token_cap = min(self.max_bytes, 12_000), min(self.max_tokens, 3_000)
+                byte_cap, token_cap = min(remaining_bytes, 12_000), min(remaining_tokens, 3_000)
             elif "trace" in low_name or "log" in low_name:
-                byte_cap, token_cap = min(self.max_bytes, 8_000), min(self.max_tokens, 2_000)
+                byte_cap, token_cap = min(remaining_bytes, 8_000), min(remaining_tokens, 2_000)
             elif "path" in low_name:
-                byte_cap, token_cap = min(self.max_bytes, 2_000), min(self.max_tokens, 512)
+                byte_cap, token_cap = min(remaining_bytes, 2_000), min(remaining_tokens, 512)
             else:
-                byte_cap, token_cap = self.max_bytes, self.max_tokens
+                byte_cap, token_cap = remaining_bytes, remaining_tokens
             bounded, truncated = self._bound(cleaned, byte_cap, token_cap)
+            remaining_bytes -= len(bounded.encode("utf-8"))
+            remaining_tokens -= len(_TOKEN.findall(bounded))
             escaped = html.escape(bounded, quote=True)
             wrapped = f'<untrusted_repo_data name="{name}">\n{escaped}\n</untrusted_repo_data>'
             sanitized.append(SanitizedArtifact(
