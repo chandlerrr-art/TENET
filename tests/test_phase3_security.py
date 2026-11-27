@@ -207,6 +207,17 @@ def test_provider_validation_retries_bounds_and_fails_closed() -> None:
     assert report.proposal.confidence == 0.75 and report.attempts == 2
     assert adapter.calls == 2
 
+    command_payload = json.loads(valid)
+    command_payload["quarantine_reason"] = "git push origin main"
+    command_adapter = _SequenceAdapter([json.dumps(command_payload), valid])
+    diagnoser = Diagnoser(
+        settings=DiagnoserSettings(provider="openai_compat", model="fake", max_retries=1,
+                                   retry_base_seconds=0),
+        adapters={"openai_compat": command_adapter}, sleep=lambda _seconds: None,
+    )
+    command_report = diagnoser.diagnose(_sprt(), _bisect(), nodeid="tests/test_app.py::test_order_queue_timeout")
+    assert command_report.attempts == 2 and "git push" not in command_report.proposal.quarantine_reason
+
     malformed = _SequenceAdapter(["{not json", "{not json"])
     diagnoser = Diagnoser(
         settings=DiagnoserSettings(provider="openai_compat", model="fake", max_retries=1,
@@ -314,7 +325,9 @@ def test_policy_classification_lock_and_safe_ast_decorator(tmp_path: Path) -> No
                                                   if isinstance(node, ast.Assert)]
 
 
-def test_policy_rejects_inconclusive_flake_and_symlink_escape(tmp_path: Path) -> None:
+def test_policy_rejects_inconclusive_flake_and_symlink_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo = tmp_path / "worktree"
     tests = repo / "tests"
     tests.mkdir(parents=True)
@@ -331,7 +344,16 @@ def test_policy_rejects_inconclusive_flake_and_symlink_escape(tmp_path: Path) ->
     try:
         link.symlink_to(outside)
     except (OSError, NotImplementedError):
-        return
+        # Exercise the same resolution boundary when the host forbids symlinks.
+        link.write_text("regular file used to simulate an escaping symlink", encoding="utf-8")
+        real_resolve = Path.resolve
+
+        def simulated_resolve(path: Path, *, strict: bool = False) -> Path:
+            if path == link:
+                return outside
+            return real_resolve(path, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", simulated_resolve)
     escaped = PolicyGate(repo).evaluate(
         proposal.model_copy(update={"target_test_file": "tests/test_escape.py"}),
         _sprt(), _bisect(), target_branch="agent/quarantine-test",

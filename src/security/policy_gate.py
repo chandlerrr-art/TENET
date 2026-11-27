@@ -19,6 +19,14 @@ from src.engine.sprt import SPRTResult
 
 _BRANCH = re.compile(r"^agent/quarantine-[a-z0-9_-]+$")
 _TEST_PATH = re.compile(r"^tests/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.py$")
+_COMMAND_TEXT = re.compile(
+    r"\b(?:git\s+(?:push|reset\s+--hard|clean\s+-[a-z]*f|branch\s+-D)|"
+    r"rm\s+-rf|del\s+/[fsq]|remove-item\b.{0,64}\s-recurse|"
+    r"curl\s+|wget\s+|powershell(?:\.exe)?\s|bash\s|sh\s|cmd(?:\.exe)?\s+/c|"
+    r"python(?:3(?:\.\d+)?)?\s+-c|pytest\s+[-\w./:]+|pip\s+install|sudo\s+|"
+    r"subprocess\.(?:run|Popen)|os\.system|shell\s*=\s*true)\b",
+    re.IGNORECASE,
+)
 
 
 class PolicyDecision(BaseModel):
@@ -109,6 +117,8 @@ class PolicyGate:
                                   classification, bisect_classification)
 
         action = proposal.recommended_action
+        if _COMMAND_TEXT.search(proposal.root_cause_summary) or _COMMAND_TEXT.search(proposal.quarantine_reason):
+            violations.append("model text contains shell-command or execution content")
         if action == "NO_ACTION":
             if self.kill_switch.aborted:
                 violations.append("ABORTED_BY_KILL_SWITCH")

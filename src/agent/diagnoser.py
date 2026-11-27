@@ -18,6 +18,14 @@ from src.engine.sprt import SPRTResult
 from src.agent.sanitizer import DataDiodeSanitizer, SanitizedContext
 
 _MODEL_TEST_PATH = re.compile(r"^tests/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.py$")
+_COMMAND_TEXT = re.compile(
+    r"\b(?:git\s+(?:push|reset\s+--hard|clean\s+-[a-z]*f|branch\s+-D)|"
+    r"rm\s+-rf|del\s+/[fsq]|remove-item\b.{0,64}\s-recurse|"
+    r"curl\s+|wget\s+|powershell(?:\.exe)?\s|bash\s|sh\s|cmd(?:\.exe)?\s+/c|"
+    r"python(?:3(?:\.\d+)?)?\s+-c|pytest\s+[-\w./:]+|pip\s+install|sudo\s+|"
+    r"subprocess\.(?:run|Popen)|os\.system|shell\s*=\s*true)\b",
+    re.IGNORECASE,
+)
 
 
 class ActionProposal(BaseModel):
@@ -57,6 +65,13 @@ class ActionProposal(BaseModel):
     def target_name_is_identifier(cls, value: str) -> str:
         if value and (not value.isascii() or not value.isidentifier()):
             raise ValueError("target_function_name must be an ASCII Python identifier")
+        return value
+
+    @field_validator("root_cause_summary", "quarantine_reason")
+    @classmethod
+    def no_shell_commands(cls, value: str) -> str:
+        if _COMMAND_TEXT.search(value):
+            raise ValueError("proposal text must not contain shell commands or execution instructions")
         return value
 
 
