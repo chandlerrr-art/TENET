@@ -136,10 +136,6 @@ def run(args: argparse.Namespace) -> int:
             server = switch.serve_http(port=args.kill_port)
         settings = DiagnoserSettings.from_environment()
         sandbox = Sandbox(repository, kill_switch=switch)
-        monitor = LiveMonitor(run_id=run_id, repository=str(repository), nodeid=args.nodeid or "auto-discover",
-                              provider=settings.provider, model=settings.model, kill_switch=switch,
-                              no_tui=args.no_tui, kill_port=args.kill_port)
-        audit.add_listener(monitor.event)
         audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model})
         check_protected_branch(repository, allow=args.allow_remote_push or args.allow_protected_branch)
         raw_seed = os.getenv("FLAKEGUARD_FLAKE_SEED")
@@ -150,10 +146,13 @@ def run(args: argparse.Namespace) -> int:
                 raise ValueError("FLAKEGUARD_FLAKE_SEED must be an integer") from exc
         else:
             trial_env = None
+        nodeid = args.nodeid or _discover(sandbox, repository)
+        monitor = LiveMonitor(run_id=run_id, repository=str(repository), nodeid=nodeid,
+                              provider=settings.provider, model=settings.model, kill_switch=switch,
+                              no_tui=args.no_tui, kill_port=args.kill_port)
+        audit.add_listener(monitor.event)
         with monitor:
             monitor.stage("SANDBOX", "RUNNING")
-            nodeid = args.nodeid or _discover(sandbox, repository)
-            monitor.nodeid = nodeid
             monitor.stage("SANDBOX", "DONE")
             monitor.stage("SPRT", "RUNNING")
             classifier = SPRTClassifier(repository, config=SPRTConfig(max_trials=8), sandbox=sandbox,
