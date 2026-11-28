@@ -25,12 +25,15 @@ class LiveMonitor:
         self.events: deque[dict[str, Any]] = deque(maxlen=10)
         self.tokens, self.cost = 0, 0.0
         self._live = None
+        self.console = None
 
     def __enter__(self) -> "LiveMonitor":
         if not self.no_tui and getattr(self.stream, "isatty", lambda: False)():
             try:
+                from rich.console import Console
                 from rich.live import Live
-                self._live = Live(self._render(), console=None, refresh_per_second=4, transient=False)
+                self.console = Console(file=self.stream)
+                self._live = Live(self._render(), console=self.console, refresh_per_second=4, transient=False)
                 self._live.start()
             except ImportError:
                 self.no_tui = True
@@ -81,19 +84,19 @@ class LiveMonitor:
             layout = Layout()
             table = Table(title="Flakeguard pipeline")
             table.add_column("Stage"); table.add_column("Status")
-            status = {"PENDING": "⏳ PENDING", "RUNNING": "▶ RUNNING", "DONE": "✅ DONE",
-                      "BLOCKED": "⛔ BLOCKED", "ABORTED": "🛑 ABORTED"}
+            status = {state: f"[{state}]" for state in ("PENDING", "RUNNING", "DONE", "BLOCKED", "ABORTED")}
             for stage, state in self.stages.items(): table.add_row(stage, status.get(state, state))
             feed = "\n".join(f"{e['timestamp']} {e['type']} sha256:{e['hash']}" for e in self.events) or "No events yet"
             kill_hint = (f"POST http://127.0.0.1:{self.kill_port}/kill" if self.kill_port else
                          "HTTP kill endpoint disabled")
             kill_badge = ("[bold red]TRIPPED[/bold red]" if self.kill_switch.aborted else
                           "[bold green]ARMED[/bold green]")
+            telemetry = ", ".join(f"{key}={value}" for key, value in self.telemetry.items()) or "No telemetry yet"
             header = (f"Run {self.run_id} | {self.repository} | {self.nodeid}\n"
                       f"LLM {self.provider}/{self.model} | {time.monotonic()-self.started:.1f}s | "
                       f"Kill switch: {kill_badge} | tokens {self.tokens} | ${self.cost:.6f}\n"
-                      f"{self.telemetry}\nCtrl+C or touch STOP to abort; {kill_hint}")
-            layout.split_column(Layout(Panel(header, title="Flakeguard"), size=5),
+                      f"{telemetry}\nCtrl+C or touch STOP to abort; {kill_hint}")
+            layout.split_column(Layout(Panel(header, title="Flakeguard"), size=7),
                                 Layout(Panel(table), ratio=2), Layout(Panel(feed, title="Recent audit events"), ratio=1))
             return layout
         except ImportError:

@@ -45,12 +45,19 @@ def deterministic_fixture_env(base_seed: int) -> Callable[[int], Mapping[str, st
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Unattended CI failure triage and safe quarantine proposal")
+    class CLIParser(argparse.ArgumentParser):
+        def parse_args(self, args=None, namespace=None):
+            values = sys.argv[1:] if args is None else args
+            if any(value == "--nodeid" or value.startswith("--nodeid=") for value in values):
+                self.error("use --test instead of --nodeid")
+            return super().parse_args(args, namespace)
+
+    parser = CLIParser(description="Unattended CI failure triage and safe quarantine proposal")
     parser.add_argument("--repo", required=True, type=Path)
     parser.add_argument("--good-rev", default="HEAD~10")
     parser.add_argument("--test", dest="nodeid")
-    parser.add_argument("--traces-dir", type=Path, default=Path("traces"))
-    parser.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
+    parser.add_argument("--traces-dir", type=Path)
+    parser.add_argument("--artifacts-dir", type=Path)
     def port_number(value: str) -> int:
         try:
             port = int(value)
@@ -63,15 +70,55 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-tui", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--allow-remote-push", action="store_true", help="push the validated agent/quarantine branch to origin")
+    parser.add_argument("--allow-protected-branch", action="store_true", help="override the main/master pre-flight guard")
     return parser
+
+
+def check_protected_branch(repository: Path, *, allow: bool = False) -> None:
+    """Refuse analysis from protected branch tips unless explicitly overridden."""
+    if allow:
+        return
+    def git(*args: str) -> str:
+        try:
+            result = subprocess.run(["git", "-C", str(repository), *args], check=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except FileNotFoundError as exc:
+            raise RuntimeError("git is required for the protected-branch pre-flight check") from exc
+        except subprocess.CalledProcessError as exc:
+            detail = exc.stderr.strip() or "not a Git repository"
+            raise RuntimeError(f"could not check repository branch: {detail}") from exc
+        return result.stdout.strip()
+    try:
+        symbolic = subprocess.run(["git", "-C", str(repository), "symbolic-ref", "--quiet", "--short", "HEAD"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except FileNotFoundError as exc:
+        raise RuntimeError("git is required for the protected-branch pre-flight check") from exc
+    if symbolic.returncode not in (0, 1):
+        raise RuntimeError(f"could not check repository branch: {symbolic.stderr.strip() or 'git failed'}")
+    branch = symbolic.stdout.strip()
+    if branch in {"main", "master"}:
+        protected = branch
+    elif not branch:
+        head = git("rev-parse", "HEAD")
+        refs = git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/main", "refs/heads/master")
+        protected = next((name for name, sha in (line.split(maxsplit=1) for line in refs.splitlines())
+                          if name in {"main", "master"} and sha == head), "")
+    else:
+        protected = ""
+    if protected:
+        raise RuntimeError(f"refusing to run on protected branch {protected!r}; switch to a non-protected branch, "
+                           "for example: git checkout -b ci/runner (or pass --allow-protected-branch to override)")
 
 
 def run(args: argparse.Namespace) -> int:
     repository = args.repo.resolve()
     if not repository.is_dir():
         raise ValueError(f"repository does not exist: {repository}")
+    traces_dir = (args.traces_dir if args.traces_dir is not None else repository / ".flakeguard" / "traces").resolve()
+    artifacts_dir = (args.artifacts_dir if args.artifacts_dir is not None else repository / ".flakeguard" / "artifacts").resolve()
+    traces_dir.mkdir(parents=True, exist_ok=True)
     run_id = uuid.uuid4().hex
-    trace_path = args.traces_dir / f"run_{run_id}.jsonl"
+    trace_path = traces_dir / f"run_{run_id}.jsonl"
     audit = AuditLogger(trace_path, run_id)
     stop = repository / "STOP"
     switch = KillSwitch(stop_file=stop)
@@ -94,6 +141,7 @@ def run(args: argparse.Namespace) -> int:
                               no_tui=args.no_tui, kill_port=args.kill_port)
         audit.add_listener(monitor.event)
         audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model})
+        check_protected_branch(repository, allow=args.allow_remote_push or args.allow_protected_branch)
         raw_seed = os.getenv("FLAKEGUARD_FLAKE_SEED")
         if raw_seed is not None:
             try:
@@ -156,8 +204,9 @@ def run(args: argparse.Namespace) -> int:
                     monitor.stage("POLICY GATE", "DONE" if decision.allowed else "BLOCKED")
                     proof = "PolicyGate AST proof: only one pytest.mark.xfail decorator added; source hash pinned"
                     monitor.stage("ARTIFACT EMIT", "RUNNING")
+                    artifacts_dir.mkdir(parents=True, exist_ok=True)
                     output = Executor(repository, sandbox=sandbox, kill_switch=switch, audit_logger=audit,
-                                      artifacts_dir=args.artifacts_dir).emit(
+                                      artifacts_dir=artifacts_dir).emit(
                                           run_id=run_id, decision=decision, diagnosis=diagnosis, sprt=sprt,
                                           bisect=bisect, nodeid=nodeid, ast_proof=proof,
                                           dry_run=args.dry_run, allow_remote_push=args.allow_remote_push)

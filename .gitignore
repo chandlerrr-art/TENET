@@ -6,6 +6,7 @@ __pycache__/
 !.env.example
 /artifacts/
 /traces/
+/.flakeguard/
 /demo-output/
 /.worktrees/
 /.phase*-*/
