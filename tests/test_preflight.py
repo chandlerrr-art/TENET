@@ -196,3 +196,56 @@ def test_protected_branch_is_a_config_problem_not_internal(tmp_path: Path, monke
     assert run(args) == 1
     err = capsys.readouterr().err
     assert "[config]" in err and "protected branch" in err and "[internal]" not in err
+
+
+# ------------------------------------------------------------------ auto-discovery against REAL pytest
+def _repo_with_tests(tmp_path: Path, body: str) -> Path:
+    repo = make_repo(tmp_path / "repo")
+    (repo / "tests" / "test_a.py").write_text(body, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "tests")
+    return repo
+
+
+def test_discover_finds_failure_in_real_pytest_output(tmp_path: Path) -> None:
+    from src.core.sandbox import Sandbox
+    from src.main import _discover
+    repo = _repo_with_tests(tmp_path, "def test_good():\n    assert True\n\ndef test_bad():\n    assert False\n")
+    assert _discover(Sandbox(repo), repo) == "tests/test_a.py::test_bad"
+
+
+def test_discover_handles_parametrized_ids_with_spaces(tmp_path: Path) -> None:
+    from src.core.sandbox import Sandbox
+    from src.main import _discover
+    repo = _repo_with_tests(
+        tmp_path, "import pytest\n@pytest.mark.parametrize('x', ['a b'])\ndef test_p(x):\n    assert False\n")
+    assert _discover(Sandbox(repo), repo) == "tests/test_a.py::test_p[a b]"
+
+
+def test_discover_reports_collection_error_as_environment(tmp_path: Path) -> None:
+    from src.core.sandbox import Sandbox
+    from src.main import _discover
+    repo = _repo_with_tests(tmp_path, "import module_that_does_not_exist\n\ndef test_x():\n    pass\n")
+    with pytest.raises(preflight.PreflightError) as info:
+        _discover(Sandbox(repo), repo)
+    assert info.value.category == preflight.ENVIRONMENT
+
+
+def test_discover_says_nothing_to_triage_when_everything_passes(tmp_path: Path) -> None:
+    from src.core.sandbox import Sandbox
+    from src.main import _discover
+    repo = _repo_with_tests(tmp_path, "def test_ok():\n    assert True\n")
+    with pytest.raises(RuntimeError, match="nothing to triage"):
+        _discover(Sandbox(repo), repo)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("FAILED tests/a.py::test_x - assert False\n", "tests/a.py::test_x"),
+    ("ERROR tests/a.py::test_x - fixture error\n", "tests/a.py::test_x"),
+    ("tests/a.py::test_x FAILED\n", "tests/a.py::test_x"),
+    ("ERROR tests/a.py - ImportError\n", None),
+    ("", None),
+])
+def test_parse_failing_nodeid(text: str, expected) -> None:
+    from src.main import parse_failing_nodeid
+    assert parse_failing_nodeid(text) == expected

@@ -23,14 +23,37 @@ from src.security.policy_gate import PolicyGate
 from src.ui.monitor import LiveMonitor
 
 
+# pytest's short summary prints "FAILED <nodeid> - <message>" (status first); -v prints "<nodeid> FAILED".
+_SUMMARY_NODEID = re.compile(r"^(?:FAILED|ERROR)\s+(\S+\.py::.+?)(?:\s+-\s.*)?\s*$", re.M)
+_VERBOSE_NODEID = re.compile(r"^(\S+\.py::\S+)\s+(?:FAILED|ERROR)\b", re.M)
+_COLLECTION_ERROR = re.compile(r"^ERROR\s+\S+\.py\b(?!::)|ERROR collecting|errors? during collection", re.M)
+
+
+def parse_failing_nodeid(output: str) -> str | None:
+    """First failing/erroring test nodeid in pytest output, or None."""
+    for pattern in (_SUMMARY_NODEID, _VERBOSE_NODEID):
+        match = pattern.search(output)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
 def _discover(sandbox: Sandbox, repo: Path, python_executable: Path | str | None = None) -> str:
     runner = str(python_executable or getattr(sandbox, "python_executable", sys.executable))
     result = sandbox.run([runner, "-m", "pytest", "-q", "--tb=no"], revision="HEAD", timeout=120)
     text = (result.stdout + result.stderr).decode("utf-8", "replace")
-    found = re.findall(r"^(\S+\.py::[^\s]+)\s+(?:FAILED|ERROR)", text, re.M)
-    if not found:
-        raise RuntimeError("no failing pytest nodeid discovered; pass --test explicitly")
-    return found[0]
+    found = parse_failing_nodeid(text)
+    if found:
+        return found
+    if _COLLECTION_ERROR.search(text):
+        raise preflight.PreflightError(
+            preflight.ENVIRONMENT,
+            f"pytest could not collect tests at HEAD (import/collection errors) using {runner}; this is an "
+            "environment problem, not a flaky test. Check the target's dependencies or pass --python.")
+    if result.returncode == 0:
+        raise RuntimeError("all tests passed at HEAD in a single discovery pass; nothing to triage. A flaky test "
+                           "that happened to pass will not be found this way: pass --test <nodeid> to probe it")
+    raise RuntimeError("no failing pytest nodeid discovered; pass --test explicitly")
 
 
 def deterministic_fixture_env(base_seed: int) -> Callable[[int], Mapping[str, str]]:
