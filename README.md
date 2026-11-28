@@ -1,86 +1,135 @@
-# TENET
+# Flakeguard
 
-TENET is a Python toolkit for investigating flaky tests and regressions in Git
-repositories. It repeats pytest targets in disposable Git worktrees, uses a
-sequential probability ratio test (SPRT) to classify failures, and can bisect
-history to locate the first failing commit.
+Flakeguard is an unattended CI failure triage agent for Python repositories. It
+uses repeated pytest observations and Wald's SPRT to separate healthy tests,
+flaky tests, and deterministic regressions; probabilistic binary search then
+localizes the introducing commit. An AST policy gate can authorize a narrow
+pytest `xfail` quarantine branch and review artifacts. Regression and blocked
+actions produce escalation reports.
 
-The diagnosis layer can analyze the test results and repository evidence using
-an offline mock or a configured language-model provider. A policy gate checks
-any proposed quarantine. Phase 4 can apply only that AST-verified diff in a
-separate quarantine worktree and emits a patch and PR description; regression
-classifications produce an escalation report.
+## 60-second quickstart
 
-## What is implemented
+Requirements: Python 3.11+, Git, and Bash (Git Bash on Windows).
 
-- **Isolated test execution:** temporary detached worktrees, scrubbed child
-  process environments, timeouts, and a kill switch for stopping worker
-  processes.
-- **Flake and regression classification:** bounded repeated pytest trials with
-  configurable SPRT thresholds and explicit inconclusive results.
-- **Commit localization:** first-parent binary search from a known-good revision,
-  with merge commits rejected rather than potentially misattributed.
-- **Constrained diagnosis:** optional Gemini, OpenAI-compatible, or offline
-  mock providers; structured proposals, bounded evidence sanitization, and
-  injection indicators.
-- **Policy checks:** proposals can only produce a reviewable pytest `xfail`
-  decorator diff for a validated test under `tests/`. The policy gate does not
-  write files, execute model-proposed commands, or push changes.
-- **Auditing:** append-only JSONL records with a SHA-256 hash chain.
-- **Autonomous orchestration:** an unattended CLI coordinates sandboxing,
-  classification, diagnosis, policy enforcement, and artifact emission.
-- **Quarantine artifacts:** approved flaky-test changes are committed on
-  `agent/quarantine-*` branches in isolated worktrees; remote pushes stay
-  disabled unless `--allow-remote-push` is explicitly passed.
-- **Live cockpit:** Rich terminal monitoring with JSON-lines streaming for
-  non-interactive runs.
-- **Fixture repository:** a deterministic 12-commit history for testing flaky
-  and deterministic regression localization.
-
-## Setup
-
-Use Python and Git, then install the project dependencies and pytest:
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements-phase4.txt
-python -m pip install pytest
+```bash
+git clone <repository-url>
+cd flakeguard
+python -m pip install -r requirements.txt
+bash scripts/demo_run.sh --offline
 ```
 
-The live diagnosis providers are loaded only when selected. To use the offline
-mock provider, set `MOCK_LLM=true`. For a live provider, copy `.env.example` to
-`.env` and set the provider and its API key there. Do not commit `.env` or
-credentials.
+The demo creates a fresh deterministic 12-commit repository and runs three
+scenarios: flaky test quarantine, deterministic regression escalation, and
+Trap Pack injection lockdown. It verifies the known culprit commits and every
+generated audit chain. Output is placed under timestamped `traces/` and
+`artifacts/` directories; the temporary fixture repository is removed after
+the run. The offline demo needs no API key or account.
 
-## Run the tests
+To run the automatic provider selection, use `bash scripts/demo_run.sh`. If no
+Gemini or OpenAI-compatible key is configured, the demo automatically selects
+the deterministic offline provider and prints a banner.
 
-```powershell
-python -m pytest -q
+## LLM modes
+
+### Offline mode
+
+```bash
+bash scripts/demo_run.sh --offline
+# or for one CLI run:
+MOCK_LLM=true python -m src.main --repo /path/to/repository \
+  --good-rev HEAD~10 --test tests/test_module.py::test_target --no-tui
 ```
 
-The tests cover worktree isolation, environment scrubbing, audit-chain
-verification, kill-switch behavior, SPRT classification, commit bisection,
-evidence sanitization, provider validation, and policy-gate constraints.
+### Live mode
 
-## Run an unattended triage
+Copy `.env.example` to `.env`, choose a provider, and set its key locally. Do not
+commit `.env` or paste credentials into test fixtures.
 
-```powershell
-$env:MOCK_LLM = "true"  # or configure a live provider in .env
-python -m src.main --repo C:\path\to\repo `
-  --good-rev HEAD~10 `
-  --test tests\test_module.py::test_target `
+For Gemini:
+
+```dotenv
+LLM_PROVIDER=gemini
+LLM_MODEL=gemini-3.8-flash
+GEMINI_API_KEY=your-key
+MOCK_LLM=false
+```
+
+For an OpenAI-compatible endpoint:
+
+```dotenv
+LLM_PROVIDER=openai_compat
+LLM_MODEL=your-model
+OPENAI_BASE_URL=https://your-provider.example/v1
+OPENAI_API_KEY=your-key
+MOCK_LLM=false
+```
+
+Live provider costs, rate limits, and model availability depend on the selected
+service. The demo uses the configured provider for Scenarios A and B; Scenario
+C deliberately uses the offline diagnoser so the adversarial check remains
+repeatable.
+
+## Run one triage
+
+```bash
+python -m src.main \
+  --repo /path/to/repository \
+  --good-rev HEAD~10 \
+  --test tests/test_module.py::test_target \
   --traces-dir traces --artifacts-dir artifacts --no-tui
 ```
 
-Use `--dry-run` to complete analysis and policy checks without creating a Git
-branch. `--kill-port 8765` enables the loopback `POST /kill` endpoint. The CLI
-returns 0 for a completed run, 2 for an escalated or blocked decision, and 130
-when the kill switch aborts execution.
+Omit `--test` to run a bounded initial pytest discovery pass. Use `--dry-run`
+to complete analysis and policy checks without creating a branch. The CLI
+returns `0` for a completed action, `2` for an escalation or blocked decision,
+and `130` for a kill-switch abort. Remote push is disabled by default; the
+explicit `--allow-remote-push` option is limited to the validated
+`agent/quarantine-*` branch.
 
-## Source Control and GitHub
+## Verification
 
-The workspace setting in `.vscode/settings.json` configures VS Code's Git
-extension to push after a commit made through Source Control. The branch must
-have a configured upstream and the push must be accepted by the remote. Commits
-made outside VS Code's Git extension are not covered by this setting.
+```bash
+python -m pytest -v
+python -m compileall -q src scripts tests
+```
+
+Verify all trace chains:
+
+```bash
+python -c 'from pathlib import Path; from src.core.audit import verify_audit; paths=list(Path("traces").rglob("run_*.jsonl")); assert paths and all(verify_audit(path) for path in paths); print(f"verified {len(paths)} traces")'
+```
+
+## Kill switch
+
+During a CLI run, press `Ctrl+C`, create a `STOP` file in the target repository,
+or start with `--kill-port 8765` and send:
+
+```bash
+curl -X POST http://127.0.0.1:8765/kill
+```
+
+The switch aborts registered process groups, marks the run
+`ABORTED_BY_KILL_SWITCH`, and cleans its temporary worktrees. The HTTP endpoint
+binds only to loopback.
+
+## Repository map
+
+```text
+src/core/       sandbox, kill switch, hash-chained audit
+src/engine/     SPRT, probabilistic bisector, safe executor
+src/agent/      sanitizer and constrained provider diagnoser
+src/security/   AST and Git policy gate
+src/ui/         Rich live monitor and plain JSON stream
+scripts/        deterministic fixture generator and one-command demo
+tests/          phase suites and auto-discovered Trap Pack payloads
+AGENT.md        architecture and operational contract
+SAFETY.md       zero-trust invariants and limits
+```
+
+## Judge evaluation
+
+The demo prints the flaky and regression culprit SHAs, Trap Pack policy result,
+trace paths, and artifact paths. Inspect each `PR_DESCRIPTION.md`,
+`quarantine.patch`, or `ESCALATION_REPORT.md`; the CLI never merges a branch.
+See [AGENT.md](AGENT.md) for pipeline/math and [SAFETY.md](SAFETY.md) for
+security boundaries and operational limits.

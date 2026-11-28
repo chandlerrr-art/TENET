@@ -142,7 +142,10 @@ class SPRTBisector:
                     return probed[commit]
                 try:
                     result = self.classifier.evaluate(nodeid, revision=commit, env=env)
-                    decision = result.classification
+                    # A sequential HEALTHY decision is the good side of the
+                    # regression boundary. Preserve its statistical label in
+                    # the step while normalizing the boundary movement token.
+                    decision = "GOOD" if result.classification == "HEALTHY" else result.classification
                     reason = result.reason
                     if not result.conclusive:
                         decision = "INCONCLUSIVE"

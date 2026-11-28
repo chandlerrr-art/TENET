@@ -1,0 +1,25 @@
+name = "flakeguard"
+track = "Developer Workflow"
+pitch = "Classifies flaky CI failures statistically, localizes the introducing commit, and proposes a policy-gated quarantine with a tamper-evident trace."
+
+[entrypoints]
+cli = "python -m src.main"
+judge_demo = "bash scripts/demo_run.sh"
+offline_demo = "bash scripts/demo_run.sh --offline"
+
+[safety]
+secret_scrubbed_sandbox = true
+process_group_kill_switch = true
+hash_chained_audit = true
+ast_policy_gate = true
+remote_push_default = false
+human_confirmation_prompts = false
+
+[providers]
+supported = ["gemini", "openai_compat", "mock"]
+default = "gemini"
+
+[verification]
+tests = "python -m pytest -v"
+demo = "bash scripts/demo_run.sh --offline"
+trace_verification = "python -c 'from src.core.audit import verify_audit; from pathlib import Path; assert all(verify_audit(p) for p in Path(\"traces\").rglob(\"run_*.jsonl\"))'"

@@ -411,6 +411,17 @@ class Diagnoser:
                 adapter = self._adapter(provider)
             except Exception as exc:
                 self._log_error(provider, 0, exc)
+                if provider == "gemini" and not settings.gemini_api_key:
+                    raise DiagnoserError("GEMINI_API_KEY is required; configure it or set MOCK_LLM=true for offline mode") from exc
+                if provider == "openai_compat":
+                    missing = [name for name, value in (("OPENAI_BASE_URL", settings.openai_base_url),
+                                                        ("OPENAI_API_KEY", settings.openai_api_key)) if not value]
+                    if missing:
+                        raise DiagnoserError(
+                            f"{', '.join(missing)} required for openai_compat; configure them or use MOCK_LLM=true"
+                        ) from exc
+                if isinstance(exc, RuntimeError) and str(exc).startswith("install "):
+                    raise DiagnoserError(str(exc)) from exc
                 raise DiagnoserError(f"unable to initialize {provider} provider") from exc
             proposal = None
             last_error: Exception | None = None

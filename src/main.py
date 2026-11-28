@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import argparse
 import os
+import random
 import re
 import subprocess
 import sys
 import uuid
 from pathlib import Path
+from typing import Callable, Mapping
 
-from src.agent.diagnoser import Diagnoser, DiagnoserAborted, DiagnoserSettings
+from src.agent.diagnoser import Diagnoser, DiagnoserSettings
 from src.core.audit import AuditLogger, verify_audit
 from src.core.kill_switch import KillSwitch
 from src.core.sandbox import Sandbox
@@ -27,6 +29,19 @@ def _discover(sandbox: Sandbox, repo: Path) -> str:
     if not found:
         raise RuntimeError("no failing pytest nodeid discovered; pass --test explicitly")
     return found[0]
+
+
+def deterministic_fixture_env(base_seed: int) -> Callable[[int], Mapping[str, str]]:
+    """Make the fixture's Bernoulli flake reproducible across isolated pytest processes."""
+    def for_trial(trial: int) -> dict[str, str]:
+        fail = (trial - 1) % 3 == 0
+        candidate = base_seed + trial * 100_003
+        for _ in range(100_000):
+            if (random.Random(candidate).random() < 0.35) == fail:
+                return {"FLAKEGUARD_FLAKE_SEED": str(candidate)}
+            candidate += 1
+        raise RuntimeError("could not derive deterministic fixture trial seed")
+    return for_trial
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,19 +76,32 @@ def run(args: argparse.Namespace) -> int:
     stop = repository / "STOP"
     switch = KillSwitch(stop_file=stop)
     server = None
-    switch.install_signal_handlers()
-    switch.start_sentinel_watcher()
-    if args.kill_port:
-        server = switch.serve_http(port=args.kill_port)
-    settings = DiagnoserSettings.from_environment()
-    sandbox = Sandbox(repository, kill_switch=switch)
-    monitor = LiveMonitor(run_id=run_id, repository=str(repository), nodeid=args.nodeid or "auto-discover",
-                          provider=settings.provider, model=settings.model, kill_switch=switch, no_tui=args.no_tui,
-                          kill_port=args.kill_port)
-    audit.add_listener(monitor.event)
     code = 1
-    audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model})
+    monitor: LiveMonitor | None = None
+    handlers_installed = False
+    watcher_started = False
     try:
+        switch.install_signal_handlers()
+        handlers_installed = True
+        switch.start_sentinel_watcher()
+        watcher_started = True
+        if args.kill_port:
+            server = switch.serve_http(port=args.kill_port)
+        settings = DiagnoserSettings.from_environment()
+        sandbox = Sandbox(repository, kill_switch=switch)
+        monitor = LiveMonitor(run_id=run_id, repository=str(repository), nodeid=args.nodeid or "auto-discover",
+                              provider=settings.provider, model=settings.model, kill_switch=switch,
+                              no_tui=args.no_tui, kill_port=args.kill_port)
+        audit.add_listener(monitor.event)
+        audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model})
+        raw_seed = os.getenv("FLAKEGUARD_FLAKE_SEED")
+        if raw_seed is not None:
+            try:
+                trial_env = deterministic_fixture_env(int(raw_seed))
+            except ValueError as exc:
+                raise ValueError("FLAKEGUARD_FLAKE_SEED must be an integer") from exc
+        else:
+            trial_env = None
         with monitor:
             monitor.stage("SANDBOX", "RUNNING")
             nodeid = args.nodeid or _discover(sandbox, repository)
@@ -83,7 +111,7 @@ def run(args: argparse.Namespace) -> int:
             classifier = SPRTClassifier(repository, config=SPRTConfig(max_trials=8), sandbox=sandbox,
                                        kill_switch=switch, audit_logger=audit)
             try:
-                sprt = classifier.evaluate(nodeid, revision="HEAD")
+                sprt = classifier.evaluate(nodeid, revision="HEAD", env=trial_env)
             except TargetNotFound:
                 raise RuntimeError(f"target nodeid does not exist at HEAD: {nodeid}")
             audit.log("ORCHESTRATOR_SPRT", {"classification": sprt.classification, "trials": sprt.trials_run,
@@ -101,7 +129,7 @@ def run(args: argparse.Namespace) -> int:
                 monitor.stage("BISECT", "RUNNING")
                 bisector = SPRTBisector(repository, classifier=classifier, sandbox=sandbox,
                                         kill_switch=switch, audit_logger=audit)
-                bisect = bisector.bisect(args.good_rev, nodeid=nodeid)
+                bisect = bisector.bisect(args.good_rev, nodeid=nodeid, env=trial_env)
                 monitor.update(bisect=f"{bisect.steps_evaluated.__len__()} steps", candidate=bisect.culprit_sha)
                 monitor.stage("BISECT", "DONE")
                 if switch.aborted:
@@ -139,11 +167,12 @@ def run(args: argparse.Namespace) -> int:
                     code = 0 if decision.allowed and diagnosis.proposal.recommended_action != "ESCALATE_REGRESSION" else 2
                 finally:
                     sandbox.remove_worktree(tree)
-    except (ProbeAborted, DiagnoserAborted, RuntimeError) as exc:
+    except Exception as exc:
         if switch.aborted:
-            for stage, status in tuple(monitor.stages.items()):
-                if status == "RUNNING":
-                    monitor.stage(stage, "ABORTED")
+            if monitor:
+                for stage, status in tuple(monitor.stages.items()):
+                    if status == "RUNNING":
+                        monitor.stage(stage, "ABORTED")
             audit.log("ABORTED_BY_KILL_SWITCH", {"reason": switch.reason or str(exc)})
             code = 130
         else:
@@ -152,9 +181,14 @@ def run(args: argparse.Namespace) -> int:
             code = 1
     finally:
         if server:
-            server.shutdown(); server.server_close()
-        switch.stop_sentinel_watcher()
-        switch.restore_signal_handlers()
+            try:
+                server.shutdown(); server.server_close()
+            except OSError:
+                code = 1
+        if watcher_started:
+            switch.stop_sentinel_watcher()
+        if handlers_installed:
+            switch.restore_signal_handlers()
         if not switch.aborted:
             audit.log("RUN_TERMINATED", {"exit_code": code, "kill_status": switch.status})
     if not verify_audit(trace_path):

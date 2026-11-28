@@ -68,7 +68,7 @@ class LiveMonitor:
             data = {"run_id": self.run_id, "elapsed_s": round(time.monotonic() - self.started, 2),
                     "stages": self.stages, "telemetry": self.telemetry,
                     "kill_switch": self.kill_switch.status, "tokens": self.tokens, "cost_usd": self.cost,
-                    "recent_events": list(self.events)}
+                    "latest_event": self.events[-1] if self.events else None}
             print(json.dumps(data, ensure_ascii=True), file=self.stream, flush=True)
         elif self._live:
             self._live.update(self._render(), refresh=True)
