@@ -1,4 +1,4 @@
-name = "flakeguard"
+name = "tenet"
 track = "Developer Workflow"
 pitch = "Classifies flaky CI failures statistically, localizes the introducing commit, and proposes a policy-gated quarantine with a tamper-evident trace."
 

@@ -61,7 +61,7 @@ def _flaky_trial_env(trial: int) -> Mapping[str, str]:
     seed += trial * 100_003
     while (random.Random(seed).random() < 0.35) != desired_failure:
         seed += 1
-    return {"FLAKEGUARD_FLAKE_SEED": str(seed)}
+    return {"TENET_FLAKE_SEED": str(seed)}
 
 
 class _FixedSandbox:
@@ -142,7 +142,7 @@ def test_bisector_finds_flaky_and_deterministic_introducing_commits(
     assert regression.culprit_sha == commits["regression_introduced_at"]
     assert regression.classification == "DETERMINISTIC_REGRESSION"
     assert "Introduce currency rounding regression" == regression.commit_subject
-    assert regression.commit_author and "Flakeguard Fixture" in regression.commit_author
+    assert regression.commit_author and "TENET Fixture" in regression.commit_author
     assert regression.diff_stat.strip()
     assert regression.failure_snippets
     assert verify_audit(trace)
@@ -168,7 +168,7 @@ def test_kill_switch_interrupts_bisect_and_keeps_audit_valid(
         "import os, pathlib, subprocess, sys, time\n"
         "def test_slow():\n"
         "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        "    pathlib.Path(os.environ['FLAKEGUARD_PID_FILE']).write_text(f'{os.getpid()} {child.pid}')\n"
+        "    pathlib.Path(os.environ['TENET_PID_FILE']).write_text(f'{os.getpid()} {child.pid}')\n"
         "    time.sleep(60)\n",
         encoding="utf-8",
     )
@@ -200,7 +200,7 @@ def test_kill_switch_interrupts_bisect_and_keeps_audit_valid(
     monkeypatch.setattr(sandbox, "run", run_and_kill_on_pytest)
     result = SPRTBisector(repo, classifier=classifier, sandbox=sandbox, kill_switch=switch,
                          audit_logger=audit).bisect(good_sha, nodeid="test_slow.py::test_slow",
-                                                    env={"FLAKEGUARD_PID_FILE": str(pid_file)})
+                                                    env={"TENET_PID_FILE": str(pid_file)})
     assert result.classification == "ABORTED_BY_KILL_SWITCH"
     assert result.culprit_sha is None
     worker_pid, child_pid = map(int, pid_file.read_text(encoding="utf-8").split())

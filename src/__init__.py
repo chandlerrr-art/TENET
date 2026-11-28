@@ -1,1 +1,1 @@
-"""Flakeguard package."""
+"""TENET package."""

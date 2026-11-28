@@ -73,7 +73,7 @@ class Sandbox:
     def create_worktree(self, revision: str, *, parent: str | Path | None = None) -> Path:
         root = Path(parent) if parent else Path(tempfile.gettempdir())
         root.mkdir(parents=True, exist_ok=True)
-        path = root / f"flakeguard-{uuid.uuid4().hex}"
+        path = root / f"tenet-{uuid.uuid4().hex}"
         result = self._run([self._git(), "worktree", "add", "--detach", str(path), revision])
         if result.returncode:
             raise SandboxError(f"git worktree add failed: {result.stderr.decode(errors='replace').strip()}")

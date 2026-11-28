@@ -1,4 +1,4 @@
-"""Unattended Phase 1–4 flakeguard CLI orchestration."""
+"""Unattended Phase 1–4 TENET CLI orchestration."""
 from __future__ import annotations
 
 import argparse
@@ -38,7 +38,7 @@ def deterministic_fixture_env(base_seed: int) -> Callable[[int], Mapping[str, st
         candidate = base_seed + trial * 100_003
         for _ in range(100_000):
             if (random.Random(candidate).random() < 0.35) == fail:
-                return {"FLAKEGUARD_FLAKE_SEED": str(candidate)}
+                return {"TENET_FLAKE_SEED": str(candidate)}
             candidate += 1
         raise RuntimeError("could not derive deterministic fixture trial seed")
     return for_trial
@@ -114,8 +114,8 @@ def run(args: argparse.Namespace) -> int:
     repository = args.repo.resolve()
     if not repository.is_dir():
         raise ValueError(f"repository does not exist: {repository}")
-    traces_dir = (args.traces_dir if args.traces_dir is not None else repository / ".flakeguard" / "traces").resolve()
-    artifacts_dir = (args.artifacts_dir if args.artifacts_dir is not None else repository / ".flakeguard" / "artifacts").resolve()
+    traces_dir = (args.traces_dir if args.traces_dir is not None else repository / ".tenet" / "traces").resolve()
+    artifacts_dir = (args.artifacts_dir if args.artifacts_dir is not None else repository / ".tenet" / "artifacts").resolve()
     traces_dir.mkdir(parents=True, exist_ok=True)
     run_id = uuid.uuid4().hex
     trace_path = traces_dir / f"run_{run_id}.jsonl"
@@ -138,12 +138,12 @@ def run(args: argparse.Namespace) -> int:
         sandbox = Sandbox(repository, kill_switch=switch)
         audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model})
         check_protected_branch(repository, allow=args.allow_remote_push or args.allow_protected_branch)
-        raw_seed = os.getenv("FLAKEGUARD_FLAKE_SEED")
+        raw_seed = os.getenv("TENET_FLAKE_SEED")
         if raw_seed is not None:
             try:
                 trial_env = deterministic_fixture_env(int(raw_seed))
             except ValueError as exc:
-                raise ValueError("FLAKEGUARD_FLAKE_SEED must be an integer") from exc
+                raise ValueError("TENET_FLAKE_SEED must be an integer") from exc
         else:
             trial_env = None
         nodeid = args.nodeid or _discover(sandbox, repository)
@@ -225,7 +225,7 @@ def run(args: argparse.Namespace) -> int:
             code = 130
         else:
             audit.log("RUN_FAILED", {"error_type": type(exc).__name__})
-            print(f"flakeguard: {type(exc).__name__}: {str(exc)}", file=sys.stderr)
+            print(f"tenet: {type(exc).__name__}: {str(exc)}", file=sys.stderr)
             code = 1
     finally:
         if server:
@@ -249,7 +249,7 @@ def main() -> None:
     try:
         raise SystemExit(run(args))
     except (ValueError, OSError) as exc:
-        print(f"flakeguard: {exc}", file=sys.stderr)
+        print(f"tenet: {exc}", file=sys.stderr)
         raise SystemExit(1)
 
 

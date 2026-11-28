@@ -1,1 +1,1 @@
-"""Security and execution primitives for Flakeguard."""
+"""Security and execution primitives for TENET."""

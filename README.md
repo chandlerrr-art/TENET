@@ -1,6 +1,6 @@
-# Flakeguard
+# TENET
 
-Flakeguard is an unattended CI failure triage agent for Python repositories. It
+TENET is an unattended CI failure triage agent for Python repositories. It
 uses repeated pytest observations and Wald's SPRT to separate healthy tests,
 flaky tests, and deterministic regressions; probabilistic binary search then
 localizes the introducing commit. An AST policy gate can authorize a narrow
@@ -13,7 +13,7 @@ Requirements: Python 3.11+, Git, and Bash (Git Bash on Windows).
 
 ```bash
 git clone <repository-url>
-cd flakeguard
+cd tenet
 python -m pip install -r requirements.txt
 bash scripts/demo_run.sh --offline
 ```

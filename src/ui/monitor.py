@@ -82,7 +82,7 @@ class LiveMonitor:
             from rich.panel import Panel
             from rich.table import Table
             layout = Layout()
-            table = Table(title="Flakeguard pipeline")
+            table = Table(title="TENET pipeline")
             table.add_column("Stage"); table.add_column("Status")
             status = {state: f"[{state}]" for state in ("PENDING", "RUNNING", "DONE", "BLOCKED", "ABORTED")}
             for stage, state in self.stages.items(): table.add_row(stage, status.get(state, state))
@@ -96,8 +96,8 @@ class LiveMonitor:
                       f"LLM {self.provider}/{self.model} | {time.monotonic()-self.started:.1f}s | "
                       f"Kill switch: {kill_badge} | tokens {self.tokens} | ${self.cost:.6f}\n"
                       f"{telemetry}\nCtrl+C or touch STOP to abort; {kill_hint}")
-            layout.split_column(Layout(Panel(header, title="Flakeguard"), size=7),
+            layout.split_column(Layout(Panel(header, title="TENET"), size=7),
                                 Layout(Panel(table), ratio=2), Layout(Panel(feed, title="Recent audit events"), ratio=1))
             return layout
         except ImportError:
-            return f"Flakeguard {self.run_id}: {self.stages}"
+            return f"TENET {self.run_id}: {self.stages}"

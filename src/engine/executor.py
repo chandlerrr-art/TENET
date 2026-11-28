@@ -91,7 +91,7 @@ class Executor:
             proposed = decision.unified_diff
             # Apply only the exact approved unified diff; git apply rejects fuzz/partial application.
             # Use a temporary patch file because Sandbox deliberately disables stdin.
-            patchfile = tree.parent / f"flakeguard-{run_id}.patch"
+            patchfile = tree.parent / f"tenet-{run_id}.patch"
             try:
                 patchfile.write_bytes(proposed.encode("utf-8"))
                 apply = self.sandbox.run_in_worktree(["git", "apply", "-p0", "--whitespace=error", str(patchfile)], tree)

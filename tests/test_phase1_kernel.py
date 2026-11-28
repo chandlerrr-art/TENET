@@ -47,12 +47,12 @@ def test_worktree_isolation_and_environment_scrubbing(tmp_path: Path, monkeypatc
     (repo / "marker").write_text("original", encoding="utf-8")
     subprocess.run(["git", "add", "marker"], cwd=repo, check=True)
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial"], cwd=repo, check=True)
-    monkeypatch.setenv("FLAKEGUARD_TEST_SECRET", "must-not-leak")
+    monkeypatch.setenv("TENET_TEST_SECRET", "must-not-leak")
     sandbox = Sandbox(repo)
-    result = sandbox.run([sys.executable, "-c", "import os,pathlib; pathlib.Path('marker').write_text('changed'); print(os.getenv('FLAKEGUARD_TEST_SECRET','absent'))"])
+    result = sandbox.run([sys.executable, "-c", "import os,pathlib; pathlib.Path('marker').write_text('changed'); print(os.getenv('TENET_TEST_SECRET','absent'))"])
     assert result.stdout.decode().strip() == "absent"
     assert (repo / "marker").read_text(encoding="utf-8") == "original"
-    assert not list(tmp_path.glob("flakeguard-*"))
+    assert not list(tmp_path.glob("tenet-*"))
 
 
 def test_kill_switch_kills_process_group_without_orphan(tmp_path: Path) -> None:
@@ -123,12 +123,12 @@ def test_fixture_generator_contract(tmp_path: Path) -> None:
     flaky_tree = tmp_path / "flaky-only"
     subprocess.run(["git", "worktree", "add", "-q", "--detach", str(before_tree), commits["flaky_introduced_at"] + "^"], cwd=repo, check=True)
     subprocess.run(["git", "worktree", "add", "-q", "--detach", str(flaky_tree), commits["flaky_introduced_at"]], cwd=repo, check=True)
-    before_flake = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=before_tree, env={**os.environ, "FLAKEGUARD_FLAKE_SEED": "1"}, capture_output=True, text=True)
+    before_flake = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=before_tree, env={**os.environ, "TENET_FLAKE_SEED": "1"}, capture_output=True, text=True)
     assert before_flake.returncode == 0, before_flake.stdout + before_flake.stderr
-    flaky_test = subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_app.py::test_order_queue_timeout"], cwd=flaky_tree, env={**os.environ, "FLAKEGUARD_FLAKE_SEED": "0"}, capture_output=True, text=True)
+    flaky_test = subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_app.py::test_order_queue_timeout"], cwd=flaky_tree, env={**os.environ, "TENET_FLAKE_SEED": "0"}, capture_output=True, text=True)
     assert flaky_test.returncode == 0, flaky_test.stdout + flaky_test.stderr
     subprocess.run(["git", "worktree", "remove", "--force", str(before_tree)], cwd=repo, check=True)
     subprocess.run(["git", "worktree", "remove", "--force", str(flaky_tree)], cwd=repo, check=True)
-    after_regression = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=repo, env={**os.environ, "FLAKEGUARD_FLAKE_SEED": "1"}, capture_output=True, text=True)
+    after_regression = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=repo, env={**os.environ, "TENET_FLAKE_SEED": "1"}, capture_output=True, text=True)
     assert after_regression.returncode != 0
     assert "test_currency_rounding" in after_regression.stdout

@@ -1,6 +1,6 @@
 # Zero-Trust Security and Guardrail Specification
 
-Flakeguard treats a repository under investigation, its tests, Git metadata,
+TENET treats a repository under investigation, its tests, Git metadata,
 and all model output as untrusted. The following controls are enforced by code.
 
 ## 1. Sandboxed execution and secret scrubbing

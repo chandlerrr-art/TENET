@@ -141,7 +141,7 @@ class KillSwitch:
             while not self._watcher_stop.wait(interval):
                 if self.stop_file and self.stop_file.exists():
                     self.trigger("STOP sentinel")
-        self._watcher = threading.Thread(target=watch, name="flakeguard-stop-watch", daemon=True)
+        self._watcher = threading.Thread(target=watch, name="tenet-stop-watch", daemon=True)
         self._watcher.start()
 
     def stop_sentinel_watcher(self) -> None:
@@ -163,5 +163,5 @@ class KillSwitch:
             def log_message(self, *_args: object) -> None:
                 return
         server = ThreadingHTTPServer((host, port), Handler)
-        threading.Thread(target=server.serve_forever, name="flakeguard-kill-http", daemon=True).start()
+        threading.Thread(target=server.serve_forever, name="tenet-kill-http", daemon=True).start()
         return server

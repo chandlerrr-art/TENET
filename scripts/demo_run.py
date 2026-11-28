@@ -38,7 +38,7 @@ def _configure_provider(force_mock: bool) -> tuple[dict[str, str], str]:
     mock_requested = environment.get("MOCK_LLM", "").strip().casefold() in {"1", "true", "yes", "on"}
     if force_mock or mock_requested or not (gemini or openai):
         environment["MOCK_LLM"] = "true"
-        environment["FLAKEGUARD_DEMO_MODE"] = "offline"
+        environment["TENET_DEMO_MODE"] = "offline"
         print("[demo] Offline mode: no live provider key selected; using deterministic MOCK_LLM.")
         return environment, "offline"
 
@@ -61,7 +61,7 @@ def _run_cli(repo: Path, good_rev: str, nodeid: str, traces: Path, artifacts: Pa
                "--test", nodeid, "--traces-dir", str(traces), "--artifacts-dir", str(artifacts), "--no-tui"]
     completed = subprocess.run(command, cwd=ROOT, env=env, check=False)
     if completed.returncode != expected:
-        raise RuntimeError(f"{nodeid}: flakeguard exited {completed.returncode}; expected {expected}")
+        raise RuntimeError(f"{nodeid}: tenet exited {completed.returncode}; expected {expected}")
     trace = max(traces.glob("run_*.jsonl"), key=lambda path: path.stat().st_mtime_ns)
     artifact_dir = artifacts / trace.stem.removeprefix("run_")
     if not verify_audit(trace):
@@ -130,9 +130,9 @@ def run_demo(*, force_mock: bool = False, output_dir: Path | None = None) -> int
     traces.mkdir(parents=True, exist_ok=True)
     artifacts.mkdir(parents=True, exist_ok=True)
     base_seed = 20261127
-    environment["FLAKEGUARD_FLAKE_SEED"] = str(base_seed)
+    environment["TENET_FLAKE_SEED"] = str(base_seed)
 
-    with tempfile.TemporaryDirectory(prefix="flakeguard-demo-") as temp:
+    with tempfile.TemporaryDirectory(prefix="tenet-demo-") as temp:
         repo = Path(temp) / "fixture"
         ids = seed(repo)
         # Executor deliberately refuses to work when the host has main/master checked out.

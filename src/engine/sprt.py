@@ -102,7 +102,7 @@ class SPRTClassifier:
         self.repository = Path(repository).resolve()
         self.config = config or SPRTConfig()
         if importlib.util.find_spec("pytest") is None:
-            raise ProbeError("pytest is not installed for the active Python; install it before running flakeguard")
+            raise ProbeError("pytest is not installed for the active Python; install it before running TENET")
         self.kill_switch = kill_switch or (sandbox.kill_switch if sandbox else KillSwitch())
         self.sandbox = sandbox or Sandbox(self.repository, kill_switch=self.kill_switch)
         if self.sandbox.kill_switch is not self.kill_switch:
