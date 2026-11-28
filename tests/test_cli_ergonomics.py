@@ -6,6 +6,9 @@ from pathlib import Path
 import pytest
 
 from src.main import build_parser, check_protected_branch
+from src.main import _discover, run
+from src.core.sandbox import Sandbox
+from src.engine.sprt import SPRTClassifier, SPRTConfig
 from src.ui.monitor import LiveMonitor
 from rich.console import Console
 
@@ -59,3 +62,44 @@ def test_render_header_layout_has_seven_rows() -> None:
                           kill_switch=type("Switch", (), {"status": "ARMED", "aborted": False})(), no_tui=True)
     layout = monitor._render()
     assert layout.children[0].size == 7
+
+
+def test_python_option_parses_as_path(tmp_path: Path) -> None:
+    runner = tmp_path / "python.exe"
+    runner.touch()
+    args = build_parser().parse_args(["--repo", str(tmp_path), "--python", str(runner)])
+    assert args.python == runner
+
+
+def test_run_rejects_missing_python_before_starting(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    args = build_parser().parse_args(["--repo", str(repo), "--python", str(tmp_path / "missing-python")])
+    with pytest.raises(ValueError, match="test runner Python executable does not exist or is not a file"):
+        run(args)
+    assert not (repo / ".tenet" / "traces").exists()
+
+
+def test_discovery_and_sprt_use_custom_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    custom_python = tmp_path / "repo-python"
+    custom_python.touch()
+    sandbox = Sandbox(tmp_path, python_executable=custom_python)
+    observed: list[list[str]] = []
+
+    def discovery_run(command, **_kwargs):
+        observed.append(list(command))
+        return subprocess.CompletedProcess(command, 0, b"tests/test_x.py::test_x FAILED\n", b"")
+
+    monkeypatch.setattr(sandbox, "run", discovery_run)
+    assert _discover(sandbox, tmp_path, custom_python) == "tests/test_x.py::test_x"
+
+    def probe_run(command, **_kwargs):
+        observed.append(list(command))
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(sandbox, "run", probe_run)
+    classifier = SPRTClassifier(tmp_path, sandbox=sandbox, config=SPRTConfig(max_trials=1, min_trials=1))
+    classifier.evaluate("tests/test_x.py::test_x")
+    assert len(observed) == 2
+    assert all(command[0] == str(custom_python.resolve()) and command[1:3] == ["-m", "pytest"]
+               for command in observed)

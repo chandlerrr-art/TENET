@@ -1,7 +1,6 @@
 """Wald SPRT classification of pytest outcomes inside isolated worktrees."""
 from __future__ import annotations
 
-import importlib.util
 import math
 import re
 import sys
@@ -101,8 +100,6 @@ class SPRTClassifier:
     ) -> None:
         self.repository = Path(repository).resolve()
         self.config = config or SPRTConfig()
-        if importlib.util.find_spec("pytest") is None:
-            raise ProbeError("pytest is not installed for the active Python; install it before running TENET")
         self.kill_switch = kill_switch or (sandbox.kill_switch if sandbox else KillSwitch())
         self.sandbox = sandbox or Sandbox(self.repository, kill_switch=self.kill_switch)
         if self.sandbox.kill_switch is not self.kill_switch:
@@ -143,7 +140,8 @@ class SPRTClassifier:
                 trial_env = env(trial) if callable(env) else env
                 try:
                     completed = self.sandbox.run(
-                        [sys.executable, "-m", "pytest", "-q", "--tb=short", "--", nodeid],
+                        [getattr(self.sandbox, "python_executable", sys.executable),
+                         "-m", "pytest", "-q", "--tb=short", "--", nodeid],
                         revision=revision,
                         timeout=effective_timeout,
                         env=trial_env,
@@ -156,6 +154,9 @@ class SPRTClassifier:
                     raise ProbeError(f"pytest trial {trial} timed out: {exc}") from exc
 
                 output = (completed.stdout + b"\n" + completed.stderr).decode("utf-8", errors="replace")
+                if "No module named pytest" in output or "No module named 'pytest'" in output:
+                    raise ProbeError(f"pytest is not installed for test runner Python {self.sandbox.python_executable}; "
+                                     "install pytest in that environment")
                 if completed.returncode == 1 and re.search(
                     r"ERROR collecting|INTERNALERROR|Error in plugin", output, re.IGNORECASE
                 ):

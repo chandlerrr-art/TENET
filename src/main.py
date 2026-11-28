@@ -22,8 +22,9 @@ from src.security.policy_gate import PolicyGate
 from src.ui.monitor import LiveMonitor
 
 
-def _discover(sandbox: Sandbox, repo: Path) -> str:
-    result = sandbox.run([sys.executable, "-m", "pytest", "-q", "--tb=no"], revision="HEAD", timeout=120)
+def _discover(sandbox: Sandbox, repo: Path, python_executable: Path | str | None = None) -> str:
+    runner = str(python_executable or getattr(sandbox, "python_executable", sys.executable))
+    result = sandbox.run([runner, "-m", "pytest", "-q", "--tb=no"], revision="HEAD", timeout=120)
     text = (result.stdout + result.stderr).decode("utf-8", "replace")
     found = re.findall(r"^(\S+\.py::[^\s]+)\s+(?:FAILED|ERROR)", text, re.M)
     if not found:
@@ -54,6 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = CLIParser(description="Unattended CI failure triage and safe quarantine proposal")
     parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--python", type=Path, help="Python executable used to run pytest in the target repository (for example .venv/Scripts/python.exe)")
     parser.add_argument("--good-rev", default="HEAD~10")
     parser.add_argument("--test", dest="nodeid")
     parser.add_argument("--traces-dir", type=Path)
@@ -114,6 +116,12 @@ def run(args: argparse.Namespace) -> int:
     repository = args.repo.resolve()
     if not repository.is_dir():
         raise ValueError(f"repository does not exist: {repository}")
+    requested_python = args.python
+    if requested_python is not None and not requested_python.is_absolute():
+        requested_python = repository / requested_python
+    python_executable = requested_python.resolve() if requested_python is not None else Path(sys.executable).resolve()
+    if not python_executable.exists() or not python_executable.is_file():
+        raise ValueError(f"test runner Python executable does not exist or is not a file: {python_executable}")
     traces_dir = (args.traces_dir if args.traces_dir is not None else repository / ".tenet" / "traces").resolve()
     artifacts_dir = (args.artifacts_dir if args.artifacts_dir is not None else repository / ".tenet" / "artifacts").resolve()
     traces_dir.mkdir(parents=True, exist_ok=True)
@@ -135,7 +143,7 @@ def run(args: argparse.Namespace) -> int:
         if args.kill_port:
             server = switch.serve_http(port=args.kill_port)
         settings = DiagnoserSettings.from_environment()
-        sandbox = Sandbox(repository, kill_switch=switch)
+        sandbox = Sandbox(repository, kill_switch=switch, python_executable=python_executable)
         audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model})
         check_protected_branch(repository, allow=args.allow_remote_push or args.allow_protected_branch)
         raw_seed = os.getenv("TENET_FLAKE_SEED")
@@ -146,7 +154,7 @@ def run(args: argparse.Namespace) -> int:
                 raise ValueError("TENET_FLAKE_SEED must be an integer") from exc
         else:
             trial_env = None
-        nodeid = args.nodeid or _discover(sandbox, repository)
+        nodeid = args.nodeid or _discover(sandbox, repository, python_executable)
         monitor = LiveMonitor(run_id=run_id, repository=str(repository), nodeid=nodeid,
                               provider=settings.provider, model=settings.model, kill_switch=switch,
                               no_tui=args.no_tui, kill_port=args.kill_port)

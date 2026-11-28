@@ -7,6 +7,7 @@ import signal
 import subprocess
 import tempfile
 import uuid
+import sys
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -34,10 +35,12 @@ def sanitized_environment(*, allowlist: Sequence[str] = (), base: Mapping[str, s
 
 class Sandbox:
     """Create a detached worktree per run; all child commands get scrubbed env + own group."""
-    def __init__(self, repository: str | Path, *, kill_switch: KillSwitch | None = None, allow_env: Sequence[str] = ()) -> None:
+    def __init__(self, repository: str | Path, *, kill_switch: KillSwitch | None = None,
+                 allow_env: Sequence[str] = (), python_executable: str | Path | None = None) -> None:
         self.repository = Path(repository).resolve()
         self.kill_switch = kill_switch or KillSwitch()
         self.allow_env = tuple(allow_env)
+        self.python_executable = str(Path(python_executable).resolve()) if python_executable else sys.executable
 
     @staticmethod
     def _git() -> str:
