@@ -185,3 +185,14 @@ def test_default_output_root_is_outside_repo_and_stable(tmp_path: Path) -> None:
     root = preflight.default_output_root(repo)
     assert not preflight.is_inside(root, repo)
     assert root == preflight.default_output_root(repo) and root.name.startswith("007-")
+
+
+def test_protected_branch_is_a_config_problem_not_internal(tmp_path: Path, monkeypatch, capsys) -> None:
+    repo = make_repo(tmp_path / "repo", branch="main")
+    monkeypatch.setenv("MOCK_LLM", "true")
+    args = build_parser().parse_args(["--repo", str(repo), "--test", "tests/test_ok.py::test_ok",
+                                      "--traces-dir", str(tmp_path / "t"), "--artifacts-dir", str(tmp_path / "a"),
+                                      "--no-tui"])
+    assert run(args) == 1
+    err = capsys.readouterr().err
+    assert "[config]" in err and "protected branch" in err and "[internal]" not in err

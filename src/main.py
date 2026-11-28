@@ -79,6 +79,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class ProtectedBranchError(RuntimeError):
+    """The target is on main/master; a setup problem, not a TENET bug."""
+
+
 def check_protected_branch(repository: Path, *, allow: bool = False) -> None:
     """Refuse analysis from protected branch tips unless explicitly overridden."""
     if allow:
@@ -111,8 +115,8 @@ def check_protected_branch(repository: Path, *, allow: bool = False) -> None:
     else:
         protected = ""
     if protected:
-        raise RuntimeError(f"refusing to run on protected branch {protected!r}; switch to a non-protected branch, "
-                           "for example: git checkout -b ci/runner (or pass --allow-protected-branch to override)")
+        raise ProtectedBranchError(f"refusing to run on protected branch {protected!r}; switch to a non-protected branch, "
+                                   "for example: git checkout -b ci/runner (or pass --allow-protected-branch to override)")
 
 
 def classify_failure(exc: BaseException) -> str:
@@ -126,6 +130,8 @@ def classify_failure(exc: BaseException) -> str:
     if isinstance(exc, BisectError):
         return preflight.GIT_RANGE
     if isinstance(exc, (ValueError, OSError)):
+        return preflight.CONFIG
+    if isinstance(exc, ProtectedBranchError):
         return preflight.CONFIG
     if isinstance(exc, ExecutorError):
         return "emit"
