@@ -46,10 +46,21 @@ def _discover(sandbox: Sandbox, repo: Path, python_executable: Path | str | None
     if found:
         return found
     if _COLLECTION_ERROR.search(text):
+        # --tb=no hides the reason; re-run collection only, with one-line tracebacks, to surface the real error.
+        try:
+            again = sandbox.run([runner, "-m", "pytest", "-q", "--collect-only", "--tb=line"], revision="HEAD", timeout=120)
+            detail_text = (again.stdout + again.stderr).decode("utf-8", "replace")
+        except (RuntimeError, TimeoutError, OSError):
+            detail_text = text
+        causes = [line.strip() for line in detail_text.splitlines()
+                  if re.search(r"(Error|Exception)\b", line) and not line.startswith("=")][:5]
+        detail = "\n  ".join(causes)[:900] or detail_text[-700:]
         raise preflight.PreflightError(
             preflight.ENVIRONMENT,
-            f"pytest could not collect tests at HEAD (import/collection errors) using {runner}; this is an "
-            "environment problem, not a flaky test. Check the target's dependencies or pass --python.")
+            f"pytest could not collect tests at HEAD using {runner}; this is an environment problem, not a flaky "
+            f"test. pytest said:\n  {detail}\nCommon causes: missing dependency in that interpreter, or something "
+            "the tests need that is untracked/ignored (.env, data files) or a scrubbed secret variable "
+            "(OPENAI_*, GEMINI_*, *_API_KEY, *_TOKEN are removed in the sandbox).")
     if result.returncode == 0:
         raise RuntimeError("all tests passed at HEAD in a single discovery pass; nothing to triage. A flaky test "
                            "that happened to pass will not be found this way: pass --test <nodeid> to probe it")

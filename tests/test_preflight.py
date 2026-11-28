@@ -229,6 +229,7 @@ def test_discover_reports_collection_error_as_environment(tmp_path: Path) -> Non
     with pytest.raises(preflight.PreflightError) as info:
         _discover(Sandbox(repo), repo)
     assert info.value.category == preflight.ENVIRONMENT
+    assert "module_that_does_not_exist" in str(info.value), "must show pytest's actual error, not hide it"
 
 
 def test_discover_says_nothing_to_triage_when_everything_passes(tmp_path: Path) -> None:
