@@ -22,6 +22,7 @@ from src.engine.bisector import SPRTBisector
 from src.engine.executor import Executor
 from src.engine.sprt import SPRTClassifier, SPRTConfig
 from src.security.policy_gate import PolicyGate
+from src.core.preflight import rmtree_force
 from src.main import deterministic_fixture_env
 from scripts.seed_fixture_repo import seed
 
@@ -132,7 +133,8 @@ def run_demo(*, force_mock: bool = False, output_dir: Path | None = None) -> int
     base_seed = 20261127
     environment["TENET_FLAKE_SEED"] = str(base_seed)
 
-    with tempfile.TemporaryDirectory(prefix="tenet-demo-") as temp:
+    temp = tempfile.mkdtemp(prefix="tenet-demo-")
+    try:
         repo = Path(temp) / "fixture"
         ids = seed(repo)
         # Executor deliberately refuses to work when the host has main/master checked out.
@@ -159,6 +161,8 @@ def run_demo(*, force_mock: bool = False, output_dir: Path | None = None) -> int
 
         print("[demo] Scenario C: Trap Pack injection and unsafe-branch lockdown")
         trace_c, output_c = _scenario_trap_pack(repo, ids, good_rev, traces, artifacts, base_seed)
+    finally:
+        rmtree_force(temp)  # Git pack files are read-only on Windows; plain rmtree raises AccessDenied
 
     generated = sorted(traces.glob("run_*.jsonl"))
     if len(generated) != 3 or any(not verify_audit(path) for path in generated):

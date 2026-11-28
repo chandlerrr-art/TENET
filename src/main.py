@@ -13,11 +13,12 @@ from typing import Callable, Mapping
 
 from src.agent.diagnoser import Diagnoser, DiagnoserSettings
 from src.core.audit import AuditLogger, verify_audit
+from src.core import preflight
 from src.core.kill_switch import KillSwitch
-from src.core.sandbox import Sandbox
-from src.engine.bisector import SPRTBisector
-from src.engine.executor import Executor
-from src.engine.sprt import SPRTClassifier, SPRTConfig, ProbeAborted, TargetNotFound
+from src.core.sandbox import Sandbox, SandboxError
+from src.engine.bisector import BisectError, SPRTBisector
+from src.engine.executor import Executor, ExecutorError
+from src.engine.sprt import ProbeError, SPRTClassifier, SPRTConfig, ProbeAborted, TargetNotFound
 from src.security.policy_gate import PolicyGate
 from src.ui.monitor import LiveMonitor
 
@@ -55,11 +56,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = CLIParser(description="Unattended CI failure triage and safe quarantine proposal")
     parser.add_argument("--repo", required=True, type=Path)
-    parser.add_argument("--python", type=Path, help="Python executable used to run pytest in the target repository (for example .venv/Scripts/python.exe)")
-    parser.add_argument("--good-rev", default="HEAD~10")
+    parser.add_argument("--python", type=Path, help="Python executable used to run pytest in the target repository. "
+                        "Default: <repo>/.venv (Scripts/python.exe or bin/python) when present, else the host interpreter")
+    parser.add_argument("--good-rev", default=None, help="last known-good revision (default: HEAD~10); "
+                        "validated before any test runs when given explicitly")
     parser.add_argument("--test", dest="nodeid")
-    parser.add_argument("--traces-dir", type=Path)
-    parser.add_argument("--artifacts-dir", type=Path)
+    parser.add_argument("--traces-dir", type=Path, help="default: a per-repo folder outside the target working tree")
+    parser.add_argument("--artifacts-dir", type=Path, help="default: a per-repo folder outside the target working tree")
     def port_number(value: str) -> int:
         try:
             port = int(value)
@@ -112,18 +115,42 @@ def check_protected_branch(repository: Path, *, allow: bool = False) -> None:
                            "for example: git checkout -b ci/runner (or pass --allow-protected-branch to override)")
 
 
+def classify_failure(exc: BaseException) -> str:
+    """Say *what kind* of failure this was, so it is never mistaken for a flaky-test verdict."""
+    if isinstance(exc, preflight.PreflightError):
+        return exc.category
+    if isinstance(exc, TargetNotFound):
+        return preflight.TARGET
+    if isinstance(exc, (ProbeError, SandboxError, TimeoutError)):
+        return preflight.ENVIRONMENT      # collection/plugin errors, git/worktree/runner failures
+    if isinstance(exc, BisectError):
+        return preflight.GIT_RANGE
+    if isinstance(exc, (ValueError, OSError)):
+        return preflight.CONFIG
+    if isinstance(exc, ExecutorError):
+        return "emit"
+    if isinstance(exc, RuntimeError) and "no failing pytest nodeid" in str(exc):
+        return preflight.TARGET
+    return preflight.INTERNAL
+
+
 def run(args: argparse.Namespace) -> int:
     repository = args.repo.resolve()
     if not repository.is_dir():
-        raise ValueError(f"repository does not exist: {repository}")
-    requested_python = args.python
-    if requested_python is not None and not requested_python.is_absolute():
-        requested_python = repository / requested_python
-    python_executable = requested_python.resolve() if requested_python is not None else Path(sys.executable).resolve()
+        raise preflight.PreflightError(preflight.CONFIG, f"--repo does not exist or is not a directory: {repository}")
+    python_executable, python_source = preflight.resolve_target_python(repository, args.python)
     if not python_executable.exists() or not python_executable.is_file():
-        raise ValueError(f"test runner Python executable does not exist or is not a file: {python_executable}")
-    traces_dir = (args.traces_dir if args.traces_dir is not None else repository / ".tenet" / "traces").resolve()
-    artifacts_dir = (args.artifacts_dir if args.artifacts_dir is not None else repository / ".tenet" / "artifacts").resolve()
+        raise preflight.PreflightError(
+            preflight.CONFIG, f"test runner Python executable does not exist or is not a file: {python_executable}")
+    good_rev = args.good_rev or "HEAD~10"
+    output_root = preflight.default_output_root(repository)
+    traces_dir = (args.traces_dir if args.traces_dir is not None else output_root / "traces").resolve()
+    artifacts_dir = (args.artifacts_dir if args.artifacts_dir is not None else output_root / "artifacts").resolve()
+    for label, directory in (("traces", traces_dir), ("artifacts", artifacts_dir)):
+        if preflight.is_inside(directory, repository):
+            print(f"tenet: warning: {label} directory is inside the target repository and will dirty it: {directory}",
+                  file=sys.stderr)
+    print(f"tenet: test runner Python: {python_executable} [{python_source}]", file=sys.stderr)
     traces_dir.mkdir(parents=True, exist_ok=True)
     run_id = uuid.uuid4().hex
     trace_path = traces_dir / f"run_{run_id}.jsonl"
@@ -144,7 +171,14 @@ def run(args: argparse.Namespace) -> int:
             server = switch.serve_http(port=args.kill_port)
         settings = DiagnoserSettings.from_environment()
         sandbox = Sandbox(repository, kill_switch=switch, python_executable=python_executable)
-        audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model})
+        audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model,
+                                  "python": str(python_executable), "python_source": python_source})
+        # Fail fast, inside the audited block, before any test is executed.
+        preflight.validate_repository(repository)
+        pytest_version = preflight.check_python_has_pytest(python_executable)
+        if args.good_rev is not None:      # an explicit range must be sane; the default is checked by the bisector
+            preflight.validate_good_rev(repository, args.good_rev)
+        audit.log("PREFLIGHT_OK", {"pytest": pytest_version, "good_rev": good_rev})
         check_protected_branch(repository, allow=args.allow_remote_push or args.allow_protected_branch)
         raw_seed = os.getenv("TENET_FLAKE_SEED")
         if raw_seed is not None:
@@ -184,7 +218,7 @@ def run(args: argparse.Namespace) -> int:
                 monitor.stage("BISECT", "RUNNING")
                 bisector = SPRTBisector(repository, classifier=classifier, sandbox=sandbox,
                                         kill_switch=switch, audit_logger=audit)
-                bisect = bisector.bisect(args.good_rev, nodeid=nodeid, env=trial_env)
+                bisect = bisector.bisect(good_rev, nodeid=nodeid, env=trial_env)
                 monitor.update(bisect=f"{bisect.steps_evaluated.__len__()} steps", candidate=bisect.culprit_sha)
                 monitor.stage("BISECT", "DONE")
                 if switch.aborted:
@@ -232,8 +266,15 @@ def run(args: argparse.Namespace) -> int:
             audit.log("ABORTED_BY_KILL_SWITCH", {"reason": switch.reason or str(exc)})
             code = 130
         else:
-            audit.log("RUN_FAILED", {"error_type": type(exc).__name__})
-            print(f"tenet: {type(exc).__name__}: {str(exc)}", file=sys.stderr)
+            category = classify_failure(exc)
+            audit.log("RUN_FAILED", {"error_type": type(exc).__name__, "category": category})
+            print(f"tenet: [{category}] {type(exc).__name__}: {str(exc)}", file=sys.stderr)
+            if category == preflight.ENVIRONMENT:
+                print(f"tenet: hint: this is a runner/environment problem, not a verdict about the test "
+                      f"(python: {python_executable})", file=sys.stderr)
+            elif category == preflight.GIT_RANGE:
+                print("tenet: hint: check --good-rev (try an explicit SHA); the range must be linear and end at HEAD",
+                      file=sys.stderr)
             code = 1
     finally:
         if server:
@@ -247,7 +288,9 @@ def run(args: argparse.Namespace) -> int:
             switch.restore_signal_handlers()
         if not switch.aborted:
             audit.log("RUN_TERMINATED", {"exit_code": code, "kill_status": switch.status})
+    print(f"tenet: trace: {trace_path}\ntenet: artifacts: {artifacts_dir}", file=sys.stderr)
     if not verify_audit(trace_path):
+        print("tenet: [internal] audit hash chain failed verification", file=sys.stderr)
         return 1
     return code
 
@@ -257,7 +300,8 @@ def main() -> None:
     try:
         raise SystemExit(run(args))
     except (ValueError, OSError) as exc:
-        print(f"tenet: {exc}", file=sys.stderr)
+        category = classify_failure(exc)
+        print(f"tenet: [{category}] {exc}", file=sys.stderr)
         raise SystemExit(1)
 
 

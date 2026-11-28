@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from .kill_switch import KillSwitch
+from .preflight import rmtree_force
 
 _SECRET_SUFFIXES = ("_API_KEY", "_SECRET", "_TOKEN")
 _SECRET_PREFIXES = ("AWS_", "GITHUB_", "OPENAI_", "GEMINI_", "ANTHROPIC_")
@@ -87,7 +88,10 @@ class Sandbox:
         result = self._run([self._git(), "worktree", "remove", "--force", str(target)], cleanup=True)
         if result.returncode:
             # Force cleanup only after git has been asked to unregister it.
-            shutil.rmtree(target, ignore_errors=True)
+            try:
+                rmtree_force(target)
+            except OSError:
+                shutil.rmtree(target, ignore_errors=True)
             self._run([self._git(), "worktree", "prune"], cleanup=True)
 
     def run_in_worktree(self, command: Sequence[str], worktree: str | Path, *,
