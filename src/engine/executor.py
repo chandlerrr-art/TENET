@@ -100,7 +100,7 @@ class Executor:
                     raise ExecutorError(f"approved patch did not apply cleanly: {detail}")
             finally:
                 patchfile.unlink(missing_ok=True)
-            test = self.sandbox.run_in_worktree([os.fspath(sys.executable), "-m", "pytest", "-q", nodeid], tree, timeout=120)
+            test = self.sandbox.run_in_worktree([os.fspath(self.sandbox.python_executable), "-m", "pytest", "-q", nodeid], tree, timeout=120)
             if test.returncode not in (0, 1):
                 raise ExecutorError("pytest could not verify the quarantined test")
             output = (test.stdout + test.stderr).decode("utf-8", "replace")

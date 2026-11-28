@@ -86,6 +86,22 @@ and `130` for a kill-switch abort. Remote push is disabled by default; the
 explicit `--allow-remote-push` option is limited to the validated
 `agent/quarantine-*` branch.
 
+### Running against an external repository
+
+TENET runs the *target's* tests with the *target's* interpreter. Resolution order: `--python` > `<repo>/.venv`
+(`Scripts\python.exe` or `bin/python`) > the host interpreter. The chosen interpreter is printed, recorded in the
+audit trail (`RUN_STARTED`), and checked for `pytest` before any trial runs.
+
+```
+python -m src.main --repo C:\path\to\007 --good-rev <sha> --test tests/test_x.py::test_y --no-tui
+```
+
+Without `--traces-dir` / `--artifacts-dir`, output goes to a per-repo folder **outside** the target working tree
+(`%LOCALAPPDATA%\tenet\runs\...` on Windows, `$XDG_STATE_HOME` or `~/.local/state` elsewhere), so the target stays clean.
+Failures are labelled `[config]`, `[git-range]`, `[environment]`, `[target]` or `[internal]` so a runner problem is never
+mistaken for a flaky-test verdict. On Windows, `scripts\demo.ps1` wraps the fixture demo, audit verification, an optional
+external-repo run, and a before/after `git status` check of every repository involved.
+
 ## Verification
 
 ```bash
