@@ -9,7 +9,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable
 
 
 def _canonical(value: object) -> bytes:
@@ -50,6 +50,12 @@ class AuditLogger:
         self._lock = threading.RLock()
         self._start_ns = time.monotonic_ns()
         self._prev_hash = self._read_tail()
+        self._listeners: list[Callable[[dict[str, Any]], None]] = []
+
+    def add_listener(self, callback: Callable[[dict[str, Any]], None]) -> None:
+        """Observe durable records for UI telemetry; listeners cannot affect audit writes."""
+        with self._lock:
+            self._listeners.append(callback)
 
     def _read_tail(self) -> str:
         if not self.path.exists() or self.path.stat().st_size == 0:
@@ -89,7 +95,14 @@ class AuditLogger:
             finally:
                 os.close(fd)
             self._prev_hash = digest
-            return {**record, "entry_hash": digest}
+            complete = {**record, "entry_hash": digest}
+            for callback in tuple(self._listeners):
+                try:
+                    callback(complete)
+                except Exception:
+                    # A broken cockpit must never stop durable audit recording.
+                    continue
+            return complete
 
 
 def default_trace_path(directory: str | Path = "traces") -> Path:

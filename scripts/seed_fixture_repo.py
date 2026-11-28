@@ -31,7 +31,7 @@ def seed(target: str | Path, seed_value: int = 20261127) -> dict[str, str]:
     _git(root, "init", "-q", env=env)
     (root / "app.py").write_text("from decimal import Decimal, ROUND_HALF_UP\n\ndef convert(amount):\n    return (Decimal(str(amount)) * Decimal('1.1')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n\n# Stable queue API\ndef pop_ready(items):\n    return items.pop(0) if items else None\n", encoding="utf-8")
     (root / "tests").mkdir()
-    (root / "tests" / "test_app.py").write_text("from decimal import Decimal\nfrom app import convert, pop_ready\n\ndef test_currency_rounding():\n    assert convert('1.00') == Decimal('1.10')\n", encoding="utf-8")
+    (root / "tests" / "test_app.py").write_text("import pytest\nfrom decimal import Decimal\nfrom app import convert, pop_ready\n\ndef test_currency_rounding():\n    assert convert('1.00') == Decimal('1.10')\n", encoding="utf-8")
     # Determine how many fixture commits precede the two intentional changes.
     ids: dict[str, str] = {}
     for index in range(12):

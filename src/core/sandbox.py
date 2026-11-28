@@ -87,6 +87,21 @@ class Sandbox:
             shutil.rmtree(target, ignore_errors=True)
             self._run([self._git(), "worktree", "prune"], cleanup=True)
 
+    def run_in_worktree(self, command: Sequence[str], worktree: str | Path, *,
+                        timeout: float | None = None, env: Mapping[str, str] | None = None,
+                        cleanup: bool = False) -> subprocess.CompletedProcess[bytes]:
+        """Run in an already-created worktree with the same scrubbed env and kill registration.
+
+        The path must be a Git worktree (its ``.git`` entry is a file or directory),
+        which prevents callers from accidentally treating an arbitrary host directory
+        as an isolated execution root.
+        """
+        target = Path(worktree).resolve(strict=True)
+        if not target.is_dir() or not (target / ".git").exists():
+            raise SandboxError(f"execution path is not a Git worktree: {target}")
+        clean = sanitized_environment(allowlist=self.allow_env, additions=env)
+        return self._run(command, cwd=target, timeout=timeout, env=clean, cleanup=cleanup)
+
     def run(self, command: Sequence[str], *, revision: str = "HEAD", timeout: float | None = None, worktree_parent: str | Path | None = None, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
         """Run one command in a temporary detached worktree, always removing it."""
         tree = self.create_worktree(revision, parent=worktree_parent)

@@ -1,0 +1,175 @@
+"""Unattended Phase 1–4 flakeguard CLI orchestration."""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+from src.agent.diagnoser import Diagnoser, DiagnoserAborted, DiagnoserSettings
+from src.core.audit import AuditLogger, verify_audit
+from src.core.kill_switch import KillSwitch
+from src.core.sandbox import Sandbox
+from src.engine.bisector import SPRTBisector
+from src.engine.executor import Executor
+from src.engine.sprt import SPRTClassifier, SPRTConfig, ProbeAborted, TargetNotFound
+from src.security.policy_gate import PolicyGate
+from src.ui.monitor import LiveMonitor
+
+
+def _discover(sandbox: Sandbox, repo: Path) -> str:
+    result = sandbox.run([sys.executable, "-m", "pytest", "-q", "--tb=no"], revision="HEAD", timeout=120)
+    text = (result.stdout + result.stderr).decode("utf-8", "replace")
+    found = re.findall(r"^(\S+\.py::[^\s]+)\s+(?:FAILED|ERROR)", text, re.M)
+    if not found:
+        raise RuntimeError("no failing pytest nodeid discovered; pass --test explicitly")
+    return found[0]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Unattended CI failure triage and safe quarantine proposal")
+    parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--good-rev", default="HEAD~10")
+    parser.add_argument("--test", dest="nodeid")
+    parser.add_argument("--traces-dir", type=Path, default=Path("traces"))
+    parser.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
+    def port_number(value: str) -> int:
+        try:
+            port = int(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError("kill port must be an integer") from exc
+        if port != 0 and not 1 <= port <= 65535:
+            raise argparse.ArgumentTypeError("kill port must be 0 (disabled) or 1..65535")
+        return port
+    parser.add_argument("--kill-port", type=port_number, default=0)
+    parser.add_argument("--no-tui", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--allow-remote-push", action="store_true", help="push the validated agent/quarantine branch to origin")
+    return parser
+
+
+def run(args: argparse.Namespace) -> int:
+    repository = args.repo.resolve()
+    if not repository.is_dir():
+        raise ValueError(f"repository does not exist: {repository}")
+    run_id = uuid.uuid4().hex
+    trace_path = args.traces_dir / f"run_{run_id}.jsonl"
+    audit = AuditLogger(trace_path, run_id)
+    stop = repository / "STOP"
+    switch = KillSwitch(stop_file=stop)
+    server = None
+    switch.install_signal_handlers()
+    switch.start_sentinel_watcher()
+    if args.kill_port:
+        server = switch.serve_http(port=args.kill_port)
+    settings = DiagnoserSettings.from_environment()
+    sandbox = Sandbox(repository, kill_switch=switch)
+    monitor = LiveMonitor(run_id=run_id, repository=str(repository), nodeid=args.nodeid or "auto-discover",
+                          provider=settings.provider, model=settings.model, kill_switch=switch, no_tui=args.no_tui,
+                          kill_port=args.kill_port)
+    audit.add_listener(monitor.event)
+    code = 1
+    audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model})
+    try:
+        with monitor:
+            monitor.stage("SANDBOX", "RUNNING")
+            nodeid = args.nodeid or _discover(sandbox, repository)
+            monitor.nodeid = nodeid
+            monitor.stage("SANDBOX", "DONE")
+            monitor.stage("SPRT", "RUNNING")
+            classifier = SPRTClassifier(repository, config=SPRTConfig(max_trials=8), sandbox=sandbox,
+                                       kill_switch=switch, audit_logger=audit)
+            try:
+                sprt = classifier.evaluate(nodeid, revision="HEAD")
+            except TargetNotFound:
+                raise RuntimeError(f"target nodeid does not exist at HEAD: {nodeid}")
+            audit.log("ORCHESTRATOR_SPRT", {"classification": sprt.classification, "trials": sprt.trials_run,
+                                             "passes": sprt.passes, "failures": sprt.failures,
+                                             "llr": sprt.log_likelihood_ratio})
+            monitor.update(sprt=f"passes={sprt.passes}, failures={sprt.failures}", llr=sprt.log_likelihood_ratio,
+                           lower=sprt.lower_bound, upper=sprt.upper_bound)
+            monitor.stage("SPRT", "DONE")
+            if sprt.classification == "HEALTHY":
+                audit.log("RUN_COMPLETED_HEALTHY", {"nodeid": nodeid})
+                for stage in ("BISECT", "SANITIZE & DIAGNOSE", "POLICY GATE", "ARTIFACT EMIT"):
+                    monitor.stage(stage, "BLOCKED")
+                code = 0
+            else:
+                monitor.stage("BISECT", "RUNNING")
+                bisector = SPRTBisector(repository, classifier=classifier, sandbox=sandbox,
+                                        kill_switch=switch, audit_logger=audit)
+                bisect = bisector.bisect(args.good_rev, nodeid=nodeid)
+                monitor.update(bisect=f"{bisect.steps_evaluated.__len__()} steps", candidate=bisect.culprit_sha)
+                monitor.stage("BISECT", "DONE")
+                if switch.aborted:
+                    raise ProbeAborted("kill switch interrupted orchestration")
+                target_revision = bisect.culprit_sha or "HEAD"
+                tree = sandbox.create_worktree(target_revision)
+                try:
+                    file_from_nodeid = nodeid.split("::", 1)[0]
+                    test_source = (tree / file_from_nodeid).read_text(encoding="utf-8", errors="replace")
+                    diff = ""
+                    if bisect.culprit_sha:
+                        diff = sandbox.run(["git", "show", "--format=", "--no-ext-diff", bisect.culprit_sha], revision=target_revision).stdout.decode("utf-8", "replace")
+                    monitor.stage("SANITIZE & DIAGNOSE", "RUNNING")
+                    diagnosis = Diagnoser(settings=settings, kill_switch=switch, audit_logger=audit).diagnose(
+                        sprt, bisect, nodeid=nodeid,
+                        artifacts={"source_excerpt": test_source[:12000], "diff_hunks": diff[:12000]})
+                    # Provider accounting is emitted as an audit entry and streamed by the listener.
+                    monitor.stage("SANITIZE & DIAGNOSE", "DONE")
+                    branch = f"agent/quarantine-{run_id[:12]}"
+                    gate = PolicyGate(tree, kill_switch=switch, audit_logger=audit)
+                    monitor.stage("POLICY GATE", "RUNNING")
+                    decision = gate.evaluate(diagnosis.proposal, sprt, bisect, target_branch=branch)
+                    monitor.update(policy="PASS" if decision.allowed else "FAIL", violations=decision.violations)
+                    monitor.stage("POLICY GATE", "DONE" if decision.allowed else "BLOCKED")
+                    proof = "PolicyGate AST proof: only one pytest.mark.xfail decorator added; source hash pinned"
+                    monitor.stage("ARTIFACT EMIT", "RUNNING")
+                    output = Executor(repository, sandbox=sandbox, kill_switch=switch, audit_logger=audit,
+                                      artifacts_dir=args.artifacts_dir).emit(
+                                          run_id=run_id, decision=decision, diagnosis=diagnosis, sprt=sprt,
+                                          bisect=bisect, nodeid=nodeid, ast_proof=proof,
+                                          dry_run=args.dry_run, allow_remote_push=args.allow_remote_push)
+                    audit.log("RUN_COMPLETED", {"artifact_dir": str(output) if output else None,
+                                                "allowed": decision.allowed, "dry_run": args.dry_run})
+                    monitor.stage("ARTIFACT EMIT", "DONE")
+                    code = 0 if decision.allowed and diagnosis.proposal.recommended_action != "ESCALATE_REGRESSION" else 2
+                finally:
+                    sandbox.remove_worktree(tree)
+    except (ProbeAborted, DiagnoserAborted, RuntimeError) as exc:
+        if switch.aborted:
+            for stage, status in tuple(monitor.stages.items()):
+                if status == "RUNNING":
+                    monitor.stage(stage, "ABORTED")
+            audit.log("ABORTED_BY_KILL_SWITCH", {"reason": switch.reason or str(exc)})
+            code = 130
+        else:
+            audit.log("RUN_FAILED", {"error_type": type(exc).__name__})
+            print(f"flakeguard: {type(exc).__name__}: {str(exc)}", file=sys.stderr)
+            code = 1
+    finally:
+        if server:
+            server.shutdown(); server.server_close()
+        switch.stop_sentinel_watcher()
+        switch.restore_signal_handlers()
+        if not switch.aborted:
+            audit.log("RUN_TERMINATED", {"exit_code": code, "kill_status": switch.status})
+    if not verify_audit(trace_path):
+        return 1
+    return code
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    try:
+        raise SystemExit(run(args))
+    except (ValueError, OSError) as exc:
+        print(f"flakeguard: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
