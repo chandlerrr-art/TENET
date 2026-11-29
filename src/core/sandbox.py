@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -13,6 +14,7 @@ from typing import Mapping, Sequence
 
 from .kill_switch import KillSwitch
 from .preflight import rmtree_force
+from .audit import AuditLogger
 
 _SECRET_SUFFIXES = ("_API_KEY", "_SECRET", "_TOKEN")
 _SECRET_PREFIXES = ("AWS_", "GITHUB_", "OPENAI_", "GEMINI_", "ANTHROPIC_")
@@ -37,11 +39,28 @@ def sanitized_environment(*, allowlist: Sequence[str] = (), base: Mapping[str, s
 class Sandbox:
     """Create a detached worktree per run; all child commands get scrubbed env + own group."""
     def __init__(self, repository: str | Path, *, kill_switch: KillSwitch | None = None,
-                 allow_env: Sequence[str] = (), python_executable: str | Path | None = None) -> None:
+                 allow_env: Sequence[str] = (), python_executable: str | Path | None = None,
+                 audit_logger: AuditLogger | None = None) -> None:
         self.repository = Path(repository).resolve()
         self.kill_switch = kill_switch or KillSwitch()
         self.allow_env = tuple(allow_env)
         self.python_executable = str(Path(python_executable).resolve()) if python_executable else sys.executable
+        self.audit_logger = audit_logger
+
+    def _log(self, event: str, payload: dict[str, object]) -> None:
+        if self.audit_logger:
+            self.audit_logger.log(event, payload)
+
+    @staticmethod
+    def _safe_command(command: Sequence[str]) -> list[str]:
+        """Keep useful argv context while suppressing obvious inline credentials."""
+        safe = []
+        for value in command:
+            item = str(value)
+            if re.search(r"(?:api[_-]?key|secret|token|password|passwd)=", item, re.I) or re.search(r"://[^/@:]+:[^/@]+@", item):
+                item = "[REDACTED]"
+            safe.append(item)
+        return safe
 
     @staticmethod
     def _git() -> str:
@@ -80,7 +99,9 @@ class Sandbox:
         path = root / f"tenet-{uuid.uuid4().hex}"
         result = self._run([self._git(), "worktree", "add", "--detach", str(path), revision])
         if result.returncode:
+            self._log("SANDBOX_CREATE_FAILED", {"revision": revision, "returncode": result.returncode})
             raise SandboxError(f"git worktree add failed: {result.stderr.decode(errors='replace').strip()}")
+        self._log("SANDBOX_CREATED", {"revision": revision, "worktree": str(path)})
         return path
 
     def remove_worktree(self, path: str | Path) -> None:
@@ -107,13 +128,29 @@ class Sandbox:
         if not target.is_dir() or not (target / ".git").exists():
             raise SandboxError(f"execution path is not a Git worktree: {target}")
         clean = sanitized_environment(allowlist=self.allow_env, additions=env)
-        return self._run(command, cwd=target, timeout=timeout, env=clean, cleanup=cleanup)
+        safe_command = self._safe_command(command)
+        self._log("SANDBOX_EXECUTION_STARTED", {"command": safe_command, "worktree": str(target), "timeout": timeout})
+        try:
+            result = self._run(command, cwd=target, timeout=timeout, env=clean, cleanup=cleanup)
+        except Exception as exc:
+            self._log("SANDBOX_EXECUTION_FAILED", {"command": safe_command, "worktree": str(target), "error_type": type(exc).__name__})
+            raise
+        self._log("SANDBOX_EXECUTION_COMPLETED", {"command": safe_command, "worktree": str(target), "returncode": result.returncode})
+        return result
 
     def run(self, command: Sequence[str], *, revision: str = "HEAD", timeout: float | None = None, worktree_parent: str | Path | None = None, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
         """Run one command in a temporary detached worktree, always removing it."""
         tree = self.create_worktree(revision, parent=worktree_parent)
         try:
             clean = sanitized_environment(allowlist=self.allow_env, additions=env)
-            return self._run(command, cwd=tree, timeout=timeout, env=clean)
+            safe_command = self._safe_command(command)
+            self._log("SANDBOX_EXECUTION_STARTED", {"command": safe_command, "revision": revision, "timeout": timeout})
+            try:
+                result = self._run(command, cwd=tree, timeout=timeout, env=clean)
+            except Exception as exc:
+                self._log("SANDBOX_EXECUTION_FAILED", {"command": safe_command, "revision": revision, "error_type": type(exc).__name__})
+                raise
+            self._log("SANDBOX_EXECUTION_COMPLETED", {"command": safe_command, "revision": revision, "returncode": result.returncode})
+            return result
         finally:
             self.remove_worktree(tree)

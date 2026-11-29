@@ -115,6 +115,8 @@ def test_bad_good_rev_fails_before_any_test_runs_and_audit_is_valid(tmp_path: Pa
 
 
 def test_default_outputs_never_land_inside_target_repo(tmp_path: Path, monkeypatch) -> None:
+    import src.main as main_module
+
     repo = make_repo(tmp_path / "repo")
     state = tmp_path / "state"
     monkeypatch.setenv("LOCALAPPDATA", str(state))
@@ -125,8 +127,15 @@ def test_default_outputs_never_land_inside_target_repo(tmp_path: Path, monkeypat
     status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
                             capture_output=True, text=True, check=True).stdout
     assert status.strip() == "", f"target repo was dirtied:\n{status}"
-    traces = list(state.rglob("run_*.jsonl"))
+    traces = list((main_module.TENET_ROOT / "traces").glob("run_*.jsonl"))
     assert traces and all(verify_audit(path) for path in traces)
+    assert not (state / "tenet" / "runs").exists()
+    run_dirs = list((main_module.TENET_ROOT / "traces").glob("run_20*"))
+    assert len(run_dirs) == 1
+    assert {path.name for path in run_dirs[0].iterdir()} == {
+        next(run_dirs[0].glob("results_*.json")).name,
+        next(run_dirs[0].glob("report_*.md")).name,
+    }
 
 
 def test_audit_records_which_python_ran(tmp_path: Path, monkeypatch) -> None:
@@ -179,12 +188,13 @@ def test_rmtree_force_deletes_read_only_git_objects(tmp_path: Path) -> None:
     assert not (tmp_path / "fixture").exists()
 
 
-def test_default_output_root_is_outside_repo_and_stable(tmp_path: Path) -> None:
+def test_default_output_root_is_tenet_installation_root(tmp_path: Path) -> None:
     repo = tmp_path / "007"
     repo.mkdir()
     root = preflight.default_output_root(repo)
     assert not preflight.is_inside(root, repo)
-    assert root == preflight.default_output_root(repo) and root.name.startswith("007-")
+    assert root == Path(preflight.__file__).resolve().parents[2]
+    assert root != repo
 
 
 def test_protected_branch_is_a_config_problem_not_internal(tmp_path: Path, monkeypatch, capsys) -> None:

@@ -9,7 +9,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Mapping
 
 
 def _canonical(value: object) -> bytes:
@@ -18,26 +18,39 @@ def _canonical(value: object) -> bytes:
 
 def verify_audit(path: str | Path) -> bool:
     """Verify every record, its required fields, and the complete hash chain."""
-    previous = "0" * 64
     try:
         with Path(path).open("rb") as stream:
+            records = []
             for raw in stream:
                 if not raw.endswith(b"\n"):
                     return False
-                record = json.loads(raw)
-                if not isinstance(record, dict) or record.get("prev_hash") != previous:
-                    return False
-                digest = record.pop("entry_hash", None)
-                if not isinstance(digest, str) or len(digest) != 64:
-                    return False
-                if hashlib.sha256(_canonical(record)).hexdigest() != digest:
-                    return False
-                for field in ("timestamp", "event_type", "run_id", "payload", "monotonic_ns", "tokens", "cost"):
-                    if field not in record:
-                        return False
-                previous = digest
-        return True
+                records.append(json.loads(raw))
+        return verify_audit_records(records)
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
+        return False
+
+
+def verify_audit_records(records: Iterable[Mapping[str, Any]]) -> bool:
+    """Verify in-memory/embedded audit records using the same chain contract."""
+    previous = "0" * 64
+    try:
+        for original in records:
+            if not isinstance(original, Mapping):
+                return False
+            record = dict(original)
+            if record.get("prev_hash") != previous:
+                return False
+            digest = record.pop("entry_hash", None)
+            if not isinstance(digest, str) or len(digest) != 64:
+                return False
+            if hashlib.sha256(_canonical(record)).hexdigest() != digest:
+                return False
+            for field in ("timestamp", "event_type", "run_id", "payload", "monotonic_ns", "tokens", "cost"):
+                if field not in record:
+                    return False
+            previous = digest
+        return True
+    except (TypeError, ValueError):
         return False
 
 

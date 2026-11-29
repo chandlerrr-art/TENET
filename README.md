@@ -86,6 +86,13 @@ and `130` for a kill-switch abort. Remote push is disabled by default; the
 explicit `--allow-remote-push` option is limited to the validated
 `agent/quarantine-*` branch.
 
+On an interactive terminal, TENET displays a Rich dashboard with execution
+stages, SPRT evidence, bisect progress, diagnosis, and policy decisions. CI and
+other non-interactive terminals receive one static Rich summary at completion.
+Pass `--no-tui` to disable the live dashboard and print one Rich-formatted
+summary without repeated updates. Every mode reports the raw trace, results,
+and Markdown report paths when the run ends.
+
 ### Running against an external repository
 
 TENET runs the *target's* tests with the *target's* interpreter. Resolution order: `--python` > `<repo>/.venv`
@@ -96,8 +103,14 @@ audit trail (`RUN_STARTED`), and checked for `pytest` before any trial runs.
 python -m src.main --repo C:\path\to\007 --good-rev <sha> --test tests/test_x.py::test_y --no-tui
 ```
 
-Without `--traces-dir` / `--artifacts-dir`, output goes to a per-repo folder **outside** the target working tree
-(`%LOCALAPPDATA%\tenet\runs\...` on Windows, `$XDG_STATE_HOME` or `~/.local/state` elsewhere), so the target stays clean.
+By default, each CLI run writes its append-only JSONL audit trace directly under
+the TENET installation's `traces/` directory and writes a consolidated
+`results_<timestamp>.json` plus `report_<timestamp>.md` under
+`traces/run_<timestamp>/`. The JSON includes the ordered audit events and their
+hash-chain fields. Default execution artifacts are placed in that same run
+folder; `--artifacts-dir` preserves an explicit artifact-location override, and
+`--traces-dir` overrides only the raw JSONL location. These paths are based on
+the TENET installation, not the target repository.
 Failures are labelled `[config]`, `[git-range]`, `[environment]`, `[target]` or `[internal]` so a runner problem is never
 mistaken for a flaky-test verdict. On Windows, `scripts\demo.ps1` wraps the fixture demo, audit verification, an optional
 external-repo run, and a before/after `git status` check of every repository involved.

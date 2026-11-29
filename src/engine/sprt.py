@@ -182,7 +182,9 @@ class SPRTClassifier:
                     passes += 1
                     llr += math.log((1.0 - cfg.p1) / (1.0 - cfg.p0))
                 self._log("sprt_trial", {"nodeid": nodeid, "revision": revision, "trial": trial,
-                                          "outcome": "FAIL" if failed else "PASS", "llr": llr})
+                                          "outcome": "FAIL" if failed else "PASS", "returncode": completed.returncode,
+                                          "passes": passes, "failures": failures, "llr": llr,
+                                          "lower_bound": lower, "upper_bound": upper})
 
                 if trial >= cfg.min_trials:
                     if llr >= upper:
@@ -216,10 +218,15 @@ class SPRTClassifier:
                 reason = f"LLR crossed lower boundary {lower:.6g}; elevated but non-deterministic failures"
             result = SPRTResult(decision, trials, passes, failures, rate, llr, upper, lower,
                                 early, reason, conclusive, tuple(snippets))
+            decision_payload = asdict(result)
+            # Test output can contain repository/user data; keep audit evidence
+            # statistical and structured rather than copying raw tracebacks.
+            decision_payload.pop("failure_snippets", None)
             self._log("sprt_decision", {"nodeid": nodeid, "revision": revision,
-                                        **asdict(result), "elapsed_seconds": time.monotonic() - started})
+                                        **decision_payload, "elapsed_seconds": time.monotonic() - started})
             return result
         except (ProbeAborted, ProbeError) as exc:
             self._log("sprt_interrupted", {"nodeid": nodeid, "revision": revision,
-                                            "error": str(exc), "trials_run": passes + failures})
+                                            "error_type": type(exc).__name__,
+                                            "trials_run": passes + failures})
             raise

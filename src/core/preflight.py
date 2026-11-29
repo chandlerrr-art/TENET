@@ -5,7 +5,6 @@ interpreter produces one clear message instead of a misleading SPRT verdict.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import stat
@@ -113,14 +112,10 @@ def validate_good_rev(repository: Path, good_rev: str) -> str:
 
 
 # --------------------------------------------------------------------------- outputs
-def default_output_root(repository: Path) -> Path:
-    """Per-repo output location that is *outside* the target working tree."""
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    else:
-        base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    key = hashlib.sha256(str(repository).encode("utf-8")).hexdigest()[:8]
-    return base / "tenet" / "runs" / f"{repository.name or 'repo'}-{key}"
+def default_output_root(repository: Path | None = None) -> Path:
+    """Return TENET's installation root, independent of the analyzed repository."""
+    del repository  # Retained as an optional argument for caller compatibility.
+    return Path(__file__).resolve().parents[2]
 
 
 def is_inside(path: Path, parent: Path) -> bool:
