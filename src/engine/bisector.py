@@ -114,6 +114,16 @@ class SPRTBisector:
         steps: list[BisectStep] = []
         probed: dict[str, tuple[str, SPRTResult | None, str]] = {}
         self._log("bisect_start", {"good_sha": good_sha, "head": head, "nodeid": nodeid})
+
+        def finish(result: BisectResult) -> BisectResult:
+            payload = asdict(result)
+            payload.pop("failure_snippets", None)
+            payload.pop("commit_author", None)
+            payload.pop("commit_subject", None)
+            payload.pop("diff_stat", None)
+            self._log("bisect_complete", payload)
+            return result
+
         try:
             good = self._resolve(good_sha)
             latest = self._resolve(head)
@@ -134,8 +144,8 @@ class SPRTBisector:
             commits_text = self._git("rev-list", "--first-parent", "--reverse", f"{good}..{latest}", revision=latest)
             commits = [line for line in commits_text.splitlines() if line]
             if not commits:
-                return BisectResult(None, good, None, None, "", (), 0, "NO_COMMITS",
-                                    reason="good revision already equals HEAD")
+                return finish(BisectResult(None, good, None, None, "", (), 0, "NO_COMMITS",
+                                           reason="good revision already equals HEAD"))
 
             def probe(commit: str) -> tuple[str, SPRTResult | None, str]:
                 if commit in probed:
@@ -153,32 +163,33 @@ class SPRTBisector:
                                       result.trials_run, result.conclusive)
                     steps.append(step)
                     record = (decision, result, reason)
-                except TargetNotFound as exc:
-                    reason = f"nodeid absent at revision; treated as pre-introduction GOOD: {exc}"
+                except TargetNotFound:
+                    reason = "nodeid absent at revision; treated as pre-introduction GOOD"
                     steps.append(BisectStep(commit, "TARGET_ABSENT", "GOOD", reason, 0, True))
                     record = ("GOOD", None, reason)
                 except ProbeError as exc:
-                    reason = f"probe invalid; boundary not moved: {exc}"
+                    reason = f"probe invalid ({type(exc).__name__}); boundary not moved"
                     steps.append(BisectStep(commit, "PROBE_ERROR", "INCONCLUSIVE", reason, 0, False))
                     record = ("INCONCLUSIVE", None, reason)
                 probed[commit] = record
                 self._log("bisect_probe", {"commit_sha": commit, "decision": record[0],
                                             "reason": record[2],
-                                            "sprt": asdict(record[1]) if record[1] else None})
+                                            "sprt": ({key: value for key, value in asdict(record[1]).items()
+                                                      if key != "failure_snippets"} if record[1] else None)})
                 return record
 
             # Establish that HEAD is bad. This prevents reporting a culprit
             # merely because some interior commit happened to fail once.
             head_decision, head_result, head_reason = probe(latest)
             if head_decision == "INCONCLUSIVE":
-                return self._result(None, None, None, "", "", steps, len(probed), "INCONCLUSIVE",
-                                    (), head_reason)
+                return finish(self._result(None, None, None, "", "", steps, len(probed), "INCONCLUSIVE",
+                                           (), head_reason))
             if head_decision == "GOOD":
-                return self._result(None, None, None, "", "", steps, len(probed), "NO_REGRESSION",
-                                    (), "HEAD is healthy or does not contain the target")
+                return finish(self._result(None, None, None, "", "", steps, len(probed), "NO_REGRESSION",
+                                           (), "HEAD is healthy or does not contain the target"))
             if head_decision not in ("FLAKY_TEST", "DETERMINISTIC_REGRESSION"):
-                return self._result(None, None, None, "", "", steps, len(probed), "INCONCLUSIVE",
-                                    (), f"unsupported HEAD probe decision: {head_decision}")
+                return finish(self._result(None, None, None, "", "", steps, len(probed), "INCONCLUSIVE",
+                                           (), f"unsupported HEAD probe decision: {head_decision}"))
 
             lo, hi = -1, len(commits) - 1
             while hi - lo > 1:
@@ -188,15 +199,15 @@ class SPRTBisector:
                 candidate = commits[mid]
                 decision, result, reason = probe(candidate)
                 if decision == "INCONCLUSIVE":
-                    return self._result(None, None, None, "", "", steps, len(probed), "INCONCLUSIVE",
-                                        (), f"probe at {candidate} was inconclusive: {reason}")
+                    return finish(self._result(None, None, None, "", "", steps, len(probed), "INCONCLUSIVE",
+                                               (), f"probe at {candidate} was inconclusive: {reason}"))
                 if decision == "GOOD":
                     lo = mid
                 elif decision in ("FLAKY_TEST", "DETERMINISTIC_REGRESSION"):
                     hi = mid
                 else:
-                    return self._result(None, None, None, "", "", steps, len(probed), "INCONCLUSIVE",
-                                        (), f"unrecognized probe decision {decision!r} at {candidate}")
+                    return finish(self._result(None, None, None, "", "", steps, len(probed), "INCONCLUSIVE",
+                                               (), f"unrecognized probe decision {decision!r} at {candidate}"))
 
             culprit = commits[hi]
             parent_text = self._git("rev-parse", "--verify", "--quiet", f"{culprit}^1", revision=latest,
@@ -211,8 +222,7 @@ class SPRTBisector:
             snippets = culprit_result.failure_snippets if culprit_result else ()
             final = self._result(culprit, parent, subject, author, stat, steps,
                                  len(probed), classification, snippets, culprit_reason)
-            self._log("bisect_complete", asdict(final))
-            return final
+            return finish(final)
         except ProbeAborted:
             result = self._result(None, None, None, "", "", steps, len(probed),
                                   "ABORTED_BY_KILL_SWITCH", (), "kill switch interrupted bisect")

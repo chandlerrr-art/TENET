@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.core.audit import verify_audit
+from src.core.audit import verify_audit, verify_audit_records
 from src.core.audit import AuditLogger
 from src.core.sandbox import Sandbox
 from src.main import build_parser, run
@@ -34,6 +34,8 @@ def _repo(path: Path, *, fail_target: bool = False) -> None:
 
 
 def test_phase4_healthy_cli_writes_valid_audit_and_streams(tmp_path: Path, monkeypatch) -> None:
+    import src.main as main_module
+
     repo = tmp_path / "repo"
     _repo(repo)
     monkeypatch.setenv("MOCK_LLM", "true")
@@ -43,7 +45,30 @@ def test_phase4_healthy_cli_writes_valid_audit_and_streams(tmp_path: Path, monke
     assert run(args) == 0
     traces = list((tmp_path / "traces").glob("*.jsonl"))
     assert len(traces) == 1 and verify_audit(traces[0])
-    assert "RUN_COMPLETED_HEALTHY" in traces[0].read_text(encoding="utf-8")
+    records = [json.loads(line) for line in traces[0].read_text(encoding="utf-8").splitlines()]
+    events = [record["event_type"] for record in records]
+    assert "RUN_COMPLETED_HEALTHY" in events
+    assert {"RUN_STARTED", "TEST_TARGET_SELECTED", "SANDBOX_CREATED",
+            "SANDBOX_EXECUTION_STARTED", "SANDBOX_EXECUTION_COMPLETED", "sprt_start",
+            "sprt_trial", "sprt_decision", "RUN_TERMINATED"} <= set(events)
+    assert all(record["run_id"] == records[0]["run_id"] for record in records)
+    assert [record["monotonic_ns"] for record in records] == sorted(record["monotonic_ns"] for record in records)
+    assert all("failure_snippets" not in record["payload"] for record in records)
+    assert len(list((tmp_path / "traces").glob("run_*.jsonl"))) == 1
+    result_dir = next(path for path in (main_module.TENET_ROOT / "traces").glob("run_*") if path.is_dir())
+    result_path = next(result_dir.glob("results_*.json"))
+    report_path = next(result_dir.glob("report_*.md"))
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    assert result["run_id"] == records[0]["run_id"]
+    assert result["events"] == records
+    assert result["audit"]["hash_chain_valid"] and verify_audit_records(result["events"])
+    assert result["audit"]["embedded_hash_chain_valid"]
+    assert result["status"] == "completed"
+    assert result_path.stem.removeprefix("results_") == report_path.stem.removeprefix("report_")
+    assert result["audit"]["event_count"] == len(records)
+    report = report_path.read_text(encoding="utf-8")
+    assert "# TENET Execution Report" in report
+    assert "## Scenario outcomes" in report
 
 
 def test_monitor_plain_fallback_tracks_pipeline_and_sanitized_event(tmp_path: Path) -> None:
@@ -138,5 +163,11 @@ def test_kill_switch_interrupts_orchestrator_and_closes_trace(tmp_path: Path, mo
     trace = next((tmp_path / "traces").glob("*.jsonl"))
     records = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
     assert verify_audit(trace)
-    assert records[-1]["event_type"] == "ABORTED_BY_KILL_SWITCH"
+    assert "ABORTED_BY_KILL_SWITCH" in [record["event_type"] for record in records]
+    assert records[-1]["event_type"] == "RUN_TERMINATED"
+    import src.main as main_module
+    result_dir = next(path for path in (main_module.TENET_ROOT / "traces").glob("run_*") if path.is_dir())
+    result = json.loads(next(result_dir.glob("results_*.json")).read_text(encoding="utf-8"))
+    assert result["status"] == "aborted" and result["exit_code"] == 130
+    assert result["audit"]["embedded_hash_chain_valid"]
     assert not (tmp_path / "artifacts").exists()

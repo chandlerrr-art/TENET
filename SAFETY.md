@@ -50,6 +50,13 @@ and fsync. The verifier checks every record and link; edits, truncation, or
 reordering invalidate the chain. The live cockpit observes durable records but
 cannot prevent or alter audit writes.
 
+CLI runs store the JSONL chain and a consolidated `results_<timestamp>.json`
+plus `report_<timestamp>.md` under the TENET installation's `traces/` directory,
+independent of the analyzed repository. The JSON embeds the complete ordered
+audit records and retains their hash fields; both the raw chain and embedded
+records are verified when the run report is written. Unless explicitly
+overridden, generated execution artifacts are included in the same run folder.
+
 ## Operational limits
 
 SPRT and binary search require a meaningful known-good revision and assume a

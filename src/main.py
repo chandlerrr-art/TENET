@@ -15,12 +15,15 @@ from src.agent.diagnoser import Diagnoser, DiagnoserSettings
 from src.core.audit import AuditLogger, verify_audit
 from src.core import preflight
 from src.core.kill_switch import KillSwitch
+from src.core.run_output import RunOutput
 from src.core.sandbox import Sandbox, SandboxError
 from src.engine.bisector import BisectError, SPRTBisector
 from src.engine.executor import Executor, ExecutorError
 from src.engine.sprt import ProbeError, SPRTClassifier, SPRTConfig, ProbeAborted, TargetNotFound
 from src.security.policy_gate import PolicyGate
 from src.ui.monitor import LiveMonitor
+
+TENET_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _discover(sandbox: Sandbox, repo: Path, python_executable: Path | str | None = None) -> str:
@@ -61,8 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--good-rev", default=None, help="last known-good revision (default: HEAD~10); "
                         "validated before any test runs when given explicitly")
     parser.add_argument("--test", dest="nodeid")
-    parser.add_argument("--traces-dir", type=Path, help="default: a per-repo folder outside the target working tree")
-    parser.add_argument("--artifacts-dir", type=Path, help="default: a per-repo folder outside the target working tree")
+    parser.add_argument("--traces-dir", type=Path, help="override raw JSONL location (default: TENET/traces)")
+    parser.add_argument("--artifacts-dir", type=Path, help="override artifact location (default: inside this run's TENET/traces/run_<timestamp> folder)")
     def port_number(value: str) -> int:
         try:
             port = int(value)
@@ -136,25 +139,28 @@ def classify_failure(exc: BaseException) -> str:
 
 def run(args: argparse.Namespace) -> int:
     repository = args.repo.resolve()
-    if not repository.is_dir():
-        raise preflight.PreflightError(preflight.CONFIG, f"--repo does not exist or is not a directory: {repository}")
-    python_executable, python_source = preflight.resolve_target_python(repository, args.python)
-    if not python_executable.exists() or not python_executable.is_file():
-        raise preflight.PreflightError(
-            preflight.CONFIG, f"test runner Python executable does not exist or is not a file: {python_executable}")
-    good_rev = args.good_rev or "HEAD~10"
-    output_root = preflight.default_output_root(repository)
-    traces_dir = (args.traces_dir if args.traces_dir is not None else output_root / "traces").resolve()
-    artifacts_dir = (args.artifacts_dir if args.artifacts_dir is not None else output_root / "artifacts").resolve()
-    for label, directory in (("traces", traces_dir), ("artifacts", artifacts_dir)):
-        if preflight.is_inside(directory, repository):
-            print(f"tenet: warning: {label} directory is inside the target repository and will dirty it: {directory}",
-                  file=sys.stderr)
-    print(f"tenet: test runner Python: {python_executable} [{python_source}]", file=sys.stderr)
-    traces_dir.mkdir(parents=True, exist_ok=True)
     run_id = uuid.uuid4().hex
+    run_output = RunOutput(TENET_ROOT, run_id, repository)
+    traces_dir = (args.traces_dir if args.traces_dir is not None else TENET_ROOT / "traces").resolve()
+    traces_dir.mkdir(parents=True, exist_ok=True)
     trace_path = traces_dir / f"run_{run_id}.jsonl"
     audit = AuditLogger(trace_path, run_id)
+    audit.add_listener(run_output.capture)
+    audit.log("RUN_INITIALIZED", {"repository": str(repository), "result_dir": str(run_output.run_dir),
+                                  "trace_path": str(trace_path)})
+    good_rev = args.good_rev or "HEAD~10"
+    python_executable: Path | None = None
+    python_source: str | None = None
+    explicit_artifacts_dir = args.artifacts_dir is not None
+    if explicit_artifacts_dir:
+        artifacts_dir = args.artifacts_dir.resolve()
+        artifact_run_id = run_id
+    else:
+        # Executor's existing <artifacts_dir>/<run_id> layout points directly
+        # into this run folder without creating a separate artifacts tree.
+        artifacts_dir = run_output.run_dir.parent
+        artifact_run_id = run_output.run_dir.name
+    artifact_output_dir = artifacts_dir / artifact_run_id
     stop = repository / "STOP"
     switch = KillSwitch(stop_file=stop)
     server = None
@@ -162,7 +168,25 @@ def run(args: argparse.Namespace) -> int:
     monitor: LiveMonitor | None = None
     handlers_installed = False
     watcher_started = False
+    run_status = "failed"
+
+    def set_stage(name: str, status: str) -> None:
+        audit.log("STAGE_STATUS", {"stage": name, "status": status})
+        if monitor:
+            monitor.stage(name, status)
+
     try:
+        if not repository.is_dir():
+            raise preflight.PreflightError(preflight.CONFIG, f"--repo does not exist or is not a directory: {repository}")
+        python_executable, python_source = preflight.resolve_target_python(repository, args.python)
+        if not python_executable.exists() or not python_executable.is_file():
+            raise preflight.PreflightError(
+                preflight.CONFIG, f"test runner Python executable does not exist or is not a file: {python_executable}")
+        for label, directory in (("traces", traces_dir), ("artifacts", artifacts_dir if explicit_artifacts_dir else None)):
+            if directory is not None and preflight.is_inside(directory, repository):
+                print(f"tenet: warning: {label} directory is inside the target repository and will dirty it: {directory}",
+                      file=sys.stderr)
+        print(f"tenet: test runner Python: {python_executable} [{python_source}]", file=sys.stderr)
         switch.install_signal_handlers()
         handlers_installed = True
         switch.start_sentinel_watcher()
@@ -170,9 +194,11 @@ def run(args: argparse.Namespace) -> int:
         if args.kill_port:
             server = switch.serve_http(port=args.kill_port)
         settings = DiagnoserSettings.from_environment()
-        sandbox = Sandbox(repository, kill_switch=switch, python_executable=python_executable)
+        sandbox = Sandbox(repository, kill_switch=switch, python_executable=python_executable, audit_logger=audit)
         audit.log("RUN_STARTED", {"repository": str(repository), "provider": settings.provider, "model": settings.model,
-                                  "python": str(python_executable), "python_source": python_source})
+                                  "python": str(python_executable), "python_source": python_source,
+                                  "good_rev": good_rev, "trace_path": str(trace_path),
+                                  "results_dir": str(run_output.run_dir), "dry_run": args.dry_run})
         # Fail fast, inside the audited block, before any test is executed.
         preflight.validate_repository(repository)
         pytest_version = preflight.check_python_has_pytest(python_executable)
@@ -189,14 +215,15 @@ def run(args: argparse.Namespace) -> int:
         else:
             trial_env = None
         nodeid = args.nodeid or _discover(sandbox, repository, python_executable)
+        audit.log("TEST_TARGET_SELECTED", {"nodeid": nodeid, "command": [str(python_executable), "-m", "pytest", "-q"]})
         monitor = LiveMonitor(run_id=run_id, repository=str(repository), nodeid=nodeid,
                               provider=settings.provider, model=settings.model, kill_switch=switch,
                               no_tui=args.no_tui, kill_port=args.kill_port)
         audit.add_listener(monitor.event)
         with monitor:
-            monitor.stage("SANDBOX", "RUNNING")
-            monitor.stage("SANDBOX", "DONE")
-            monitor.stage("SPRT", "RUNNING")
+            set_stage("SANDBOX", "RUNNING")
+            set_stage("SANDBOX", "DONE")
+            set_stage("SPRT", "RUNNING")
             classifier = SPRTClassifier(repository, config=SPRTConfig(max_trials=8), sandbox=sandbox,
                                        kill_switch=switch, audit_logger=audit)
             try:
@@ -208,19 +235,19 @@ def run(args: argparse.Namespace) -> int:
                                              "llr": sprt.log_likelihood_ratio})
             monitor.update(sprt=f"passes={sprt.passes}, failures={sprt.failures}", llr=sprt.log_likelihood_ratio,
                            lower=sprt.lower_bound, upper=sprt.upper_bound)
-            monitor.stage("SPRT", "DONE")
+            set_stage("SPRT", "DONE")
             if sprt.classification == "HEALTHY":
                 audit.log("RUN_COMPLETED_HEALTHY", {"nodeid": nodeid})
-                for stage in ("BISECT", "SANITIZE & DIAGNOSE", "POLICY GATE", "ARTIFACT EMIT"):
-                    monitor.stage(stage, "BLOCKED")
+                for stage_name in ("BISECT", "SANITIZE & DIAGNOSE", "POLICY GATE", "ARTIFACT EMIT"):
+                    set_stage(stage_name, "BLOCKED")
                 code = 0
             else:
-                monitor.stage("BISECT", "RUNNING")
+                set_stage("BISECT", "RUNNING")
                 bisector = SPRTBisector(repository, classifier=classifier, sandbox=sandbox,
                                         kill_switch=switch, audit_logger=audit)
                 bisect = bisector.bisect(good_rev, nodeid=nodeid, env=trial_env)
                 monitor.update(bisect=f"{bisect.steps_evaluated.__len__()} steps", candidate=bisect.culprit_sha)
-                monitor.stage("BISECT", "DONE")
+                set_stage("BISECT", "DONE")
                 if switch.aborted:
                     raise ProbeAborted("kill switch interrupted orchestration")
                 target_revision = bisect.culprit_sha or "HEAD"
@@ -231,29 +258,30 @@ def run(args: argparse.Namespace) -> int:
                     diff = ""
                     if bisect.culprit_sha:
                         diff = sandbox.run(["git", "show", "--format=", "--no-ext-diff", bisect.culprit_sha], revision=target_revision).stdout.decode("utf-8", "replace")
-                    monitor.stage("SANITIZE & DIAGNOSE", "RUNNING")
+                    set_stage("SANITIZE & DIAGNOSE", "RUNNING")
                     diagnosis = Diagnoser(settings=settings, kill_switch=switch, audit_logger=audit).diagnose(
                         sprt, bisect, nodeid=nodeid,
                         artifacts={"source_excerpt": test_source[:12000], "diff_hunks": diff[:12000]})
                     # Provider accounting is emitted as an audit entry and streamed by the listener.
-                    monitor.stage("SANITIZE & DIAGNOSE", "DONE")
+                    set_stage("SANITIZE & DIAGNOSE", "DONE")
                     branch = f"agent/quarantine-{run_id[:12]}"
                     gate = PolicyGate(tree, kill_switch=switch, audit_logger=audit)
-                    monitor.stage("POLICY GATE", "RUNNING")
+                    set_stage("POLICY GATE", "RUNNING")
                     decision = gate.evaluate(diagnosis.proposal, sprt, bisect, target_branch=branch)
                     monitor.update(policy="PASS" if decision.allowed else "FAIL", violations=decision.violations)
-                    monitor.stage("POLICY GATE", "DONE" if decision.allowed else "BLOCKED")
+                    set_stage("POLICY GATE", "DONE" if decision.allowed else "BLOCKED")
                     proof = "PolicyGate AST proof: only one pytest.mark.xfail decorator added; source hash pinned"
-                    monitor.stage("ARTIFACT EMIT", "RUNNING")
-                    artifacts_dir.mkdir(parents=True, exist_ok=True)
+                    set_stage("ARTIFACT EMIT", "RUNNING")
+                    if explicit_artifacts_dir:
+                        artifacts_dir.mkdir(parents=True, exist_ok=True)
                     output = Executor(repository, sandbox=sandbox, kill_switch=switch, audit_logger=audit,
                                       artifacts_dir=artifacts_dir).emit(
-                                          run_id=run_id, decision=decision, diagnosis=diagnosis, sprt=sprt,
+                                          run_id=artifact_run_id, decision=decision, diagnosis=diagnosis, sprt=sprt,
                                           bisect=bisect, nodeid=nodeid, ast_proof=proof,
                                           dry_run=args.dry_run, allow_remote_push=args.allow_remote_push)
                     audit.log("RUN_COMPLETED", {"artifact_dir": str(output) if output else None,
                                                 "allowed": decision.allowed, "dry_run": args.dry_run})
-                    monitor.stage("ARTIFACT EMIT", "DONE")
+                    set_stage("ARTIFACT EMIT", "DONE")
                     code = 0 if decision.allowed and diagnosis.proposal.recommended_action != "ESCALATE_REGRESSION" else 2
                 finally:
                     sandbox.remove_worktree(tree)
@@ -262,7 +290,8 @@ def run(args: argparse.Namespace) -> int:
             if monitor:
                 for stage, status in tuple(monitor.stages.items()):
                     if status == "RUNNING":
-                        monitor.stage(stage, "ABORTED")
+                            audit.log("STAGE_STATUS", {"stage": stage, "status": "ABORTED"})
+                            monitor.stage(stage, "ABORTED")
             audit.log("ABORTED_BY_KILL_SWITCH", {"reason": switch.reason or str(exc)})
             code = 130
         else:
@@ -276,6 +305,9 @@ def run(args: argparse.Namespace) -> int:
                 print("tenet: hint: check --good-rev (try an explicit SHA); the range must be linear and end at HEAD",
                       file=sys.stderr)
             code = 1
+    except KeyboardInterrupt:
+        audit.log("RUN_INTERRUPTED", {"reason": "keyboard_interrupt"})
+        code = 130
     finally:
         if server:
             try:
@@ -286,9 +318,29 @@ def run(args: argparse.Namespace) -> int:
             switch.stop_sentinel_watcher()
         if handlers_installed:
             switch.restore_signal_handlers()
-        if not switch.aborted:
-            audit.log("RUN_TERMINATED", {"exit_code": code, "kill_status": switch.status})
-    print(f"tenet: trace: {trace_path}\ntenet: artifacts: {artifacts_dir}", file=sys.stderr)
+        if switch.aborted:
+            code = 130
+            run_status = "aborted"
+        elif code == 0:
+            run_status = "completed"
+        elif code == 2:
+            run_status = "blocked"
+        elif code == 130:
+            run_status = "interrupted"
+        else:
+            run_status = "failed"
+        audit.log("RUN_TERMINATED", {"exit_code": code, "kill_status": switch.status, "status": run_status})
+        try:
+            run_output.write(trace_path=trace_path, status=run_status, exit_code=code,
+                             artifact_output_dir=artifact_output_dir)
+        except Exception as exc:
+            print(f"tenet: could not write consolidated run report: {type(exc).__name__}: {exc}", file=sys.stderr)
+    print(f"tenet: trace: {trace_path}\ntenet: results: {run_output.results_path}\n"
+          f"tenet: report: {run_output.report_path}", file=sys.stderr)
+    if explicit_artifacts_dir:
+        print(f"tenet: artifacts: {artifacts_dir}", file=sys.stderr)
+    else:
+        print(f"tenet: artifacts: included in {run_output.run_dir}", file=sys.stderr)
     if not verify_audit(trace_path):
         print("tenet: [internal] audit hash chain failed verification", file=sys.stderr)
         return 1

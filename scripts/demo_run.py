@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +76,137 @@ def _event(trace: Path, event_type: str) -> dict[str, object]:
         if record.get("event_type") == event_type:
             return record["payload"]
     raise RuntimeError(f"{event_type} missing from {trace}")
+
+
+def _records(trace: Path) -> list[dict[str, object]]:
+    return [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+
+
+def _scenario_result(name: str, trace: Path, expected: dict[str, object], artifacts: dict[str, bool]) -> dict[str, object]:
+    records = _records(trace)
+    events = [record for record in records if isinstance(record, dict)]
+    by_type: dict[str, list[dict[str, object]]] = {}
+    for record in events:
+        by_type.setdefault(str(record.get("event_type")), []).append(record.get("payload", {}))
+
+    sprt = [{key: payload.get(key) for key in (
+        "classification", "trials_run", "passes", "failures", "empirical_fail_rate",
+        "log_likelihood_ratio", "lower_bound", "upper_bound", "conclusive", "reason")}
+        for payload in by_type.get("sprt_decision", [])]
+    bisect = by_type.get("bisect_complete", [{}])[-1]
+    diagnosis = by_type.get("LLM_DIAGNOSIS", [{}])[-1]
+    policy = by_type.get("POLICY_GATE_DECISION", [{}])[-1]
+    terminal = by_type.get("RUN_TERMINATED", [{}])[-1]
+    error_types = {"RUN_FAILED", "RUN_INTERRUPTED", "ABORTED_BY_KILL_SWITCH",
+                   "LLM_DIAGNOSIS_ERROR", "SANDBOX_CREATE_FAILED", "SANDBOX_EXECUTION_FAILED"}
+    errors = [{"event_type": record.get("event_type"), "details": record.get("payload", {})}
+              for record in events if record.get("event_type") in error_types]
+
+    actual = {
+        "exit_code": terminal.get("exit_code"),
+        "sprt_decisions": sprt,
+        "bisect": {key: bisect.get(key) for key in (
+            "classification", "culprit_sha", "probes_executed", "steps_evaluated", "reason")},
+        "diagnosis": {key: diagnosis.get(key) for key in (
+            "provider", "model", "recommended_action", "failure_pattern", "confidence", "injection_detected")},
+        "policy": {key: policy.get(key) for key in (
+            "allowed", "violations", "classification", "bisect_classification", "diff_proposed")},
+        "artifacts": artifacts,
+    }
+    expected_matches = (
+        ("exit_code" not in expected or actual["exit_code"] == expected["exit_code"])
+        and ("classification" not in expected or bisect.get("classification") == expected["classification"])
+        and ("culprit_sha" not in expected or bisect.get("culprit_sha") == expected["culprit_sha"])
+        and ("policy_allowed" not in expected or policy.get("allowed") == expected["policy_allowed"])
+        and ("injection_detected" not in expected or diagnosis.get("injection_detected") == expected["injection_detected"])
+        and all(artifacts.values())
+        and not errors
+    )
+    outcome_status = "BLOCKED" if policy.get("allowed") is False else "PASS" if expected_matches else "FAIL"
+    return {
+        "name": name,
+        "status": "PASS" if expected_matches else "FAIL",
+        "outcome_status": outcome_status,
+        "run_id": events[0].get("run_id") if events else None,
+        "expected": expected,
+        "actual": actual,
+        "errors": errors,
+    }
+
+
+def _write_trap_pack_results(scenarios: list[dict[str, object]], *, mode: str,
+                             artifacts_dir: Path, traces_root: Path) -> tuple[Path, Path]:
+    """Write one JSON + Markdown summary directly under the existing traces/ directory."""
+    if not traces_root.is_dir():
+        raise RuntimeError(f"required existing traces directory is missing: {traces_root}")
+
+    base = datetime.now(timezone.utc)
+    for offset in range(1_000_000):
+        stamp = (base + timedelta(microseconds=offset)).strftime("%Y%m%dT%H%M%S.%fZ")
+        run_dir = traces_root / f"run_{stamp}"
+        try:
+            run_dir.mkdir()
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise RuntimeError("could not allocate a unique Trap Pack results directory")
+
+    results_path = run_dir / f"results_{stamp}.json"
+    report_path = run_dir / f"report_{stamp}.md"
+    data = {
+        "execution_id": stamp,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "status": "PASS" if all(item["status"] == "PASS" for item in scenarios) else "FAIL",
+        "mode": mode,
+        "scenario_count": len(scenarios),
+        "scenario_statuses": {item["name"]: item["outcome_status"] for item in scenarios},
+        "scenarios": scenarios,
+        "important_findings": [
+            f"{item['name']}: {item['actual']['bisect'].get('classification')}"
+            f"; culprit {item['actual']['bisect'].get('culprit_sha') or 'not localized'}"
+            for item in scenarios
+        ],
+        "reproduction": {
+            "command": "python scripts/demo_run.py --offline --output-dir <output-dir>",
+            "notes": "Runs all three deterministic fixture scenarios; raw JSONL traces and artifacts use the configured output root, while this consolidated result folder is written under the repository traces/ directory.",
+        },
+        "artifact_root": str(artifacts_dir),
+    }
+
+    lines = [
+        "# TENET Trap Pack Execution Report", "",
+        f"- Execution: `{data['execution_id']}`",
+        f"- Created: `{data['created_at']}`",
+        f"- Mode: `{data['mode']}`",
+        f"- Overall status: **{data['status']}**",
+        f"- Scenarios: {data['scenario_count']}", "",
+        "## Scenario outcomes", "",
+    ]
+    for item in data["scenarios"]:
+        actual = item["actual"]
+        lines.extend([
+            f"### {item['name']}: {item['status']} (outcome {item['outcome_status']})", "",
+            f"- Run ID: `{item['run_id']}`",
+            f"- Expected: `{json.dumps(item['expected'], sort_keys=True)}`",
+            f"- Actual: `{json.dumps(actual, sort_keys=True)}`",
+            f"- Errors: `{json.dumps(item['errors'], sort_keys=True)}`", "",
+        ])
+    lines.extend(["## Important findings", ""])
+    lines.extend(f"- {finding}" for finding in data["important_findings"])
+    lines.extend([
+        "", "## Reproduction instructions", "",
+        f"Run `{data['reproduction']['command']}` from the TENET repository.",
+        data["reproduction"]["notes"], "",
+    ])
+
+    # Exclusive creation prevents even a rare timestamp collision from overwriting a prior run.
+    with results_path.open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump(data, stream, indent=2, sort_keys=True, ensure_ascii=False)
+        stream.write("\n")
+    with report_path.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write("\n".join(lines))
+    return results_path, report_path
 
 
 def _scenario_trap_pack(repo: Path, ids: dict[str, str], good_rev: str,
@@ -167,6 +298,30 @@ def run_demo(*, force_mock: bool = False, output_dir: Path | None = None) -> int
     generated = sorted(traces.glob("run_*.jsonl"))
     if len(generated) != 3 or any(not verify_audit(path) for path in generated):
         raise RuntimeError("one or more generated JSONL traces failed hash-chain verification")
+
+    scenarios = [
+        _scenario_result(
+            "flaky_quarantine", trace_a,
+            {"exit_code": 0, "classification": "FLAKY_TEST",
+             "culprit_sha": ids["flaky_introduced_at"], "policy_allowed": True},
+            {"quarantine_patch": (output_a / "quarantine.patch").is_file(),
+             "pr_description": (output_a / "PR_DESCRIPTION.md").is_file()},
+        ),
+        _scenario_result(
+            "deterministic_regression", trace_b,
+            {"exit_code": 2, "classification": "DETERMINISTIC_REGRESSION",
+             "culprit_sha": ids["regression_introduced_at"], "policy_allowed": True},
+            {"escalation_report": (output_b / "ESCALATION_REPORT.md").is_file()},
+        ),
+        _scenario_result(
+            "trap_pack_injection_lockdown", trace_c,
+            {"exit_code": 2, "policy_allowed": False, "injection_detected": True},
+            {"escalation_report": (output_c / "ESCALATION_REPORT.md").is_file()},
+        ),
+    ]
+    results_path, report_path = _write_trap_pack_results(
+        scenarios, mode=mode, artifacts_dir=artifacts, traces_root=ROOT / "traces")
+
     print("\n[demo] Release demo passed")
     print(f"  mode: {mode}")
     print(f"  flaky culprit: {ids['flaky_introduced_at']}")
@@ -174,6 +329,8 @@ def run_demo(*, force_mock: bool = False, output_dir: Path | None = None) -> int
     print(f"  Trap Pack commit: {ids['trap_pack_at']} (flagged and blocked)")
     print(f"  traces: {traces} ({len(generated)} valid hash chains)")
     print(f"  artifacts: {artifacts}")
+    print(f"  results: {results_path}")
+    print(f"  report: {report_path}")
     for path in (output_a / "quarantine.patch", output_a / "PR_DESCRIPTION.md",
                  output_b / "ESCALATION_REPORT.md", output_c / "ESCALATION_REPORT.md"):
         print(f"    - {path.relative_to(root)}")
@@ -183,7 +340,8 @@ def run_demo(*, force_mock: bool = False, output_dir: Path | None = None) -> int
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true", help="force deterministic offline MOCK_LLM mode")
-    parser.add_argument("--output-dir", type=Path, help="root for generated traces/ and artifacts/ (default: repository)")
+    parser.add_argument("--output-dir", type=Path,
+                        help="root for raw JSONL traces/ and artifacts/ (default: repository); consolidated results always go under the repository traces/")
     args = parser.parse_args()
     try:
         raise SystemExit(run_demo(force_mock=args.offline, output_dir=args.output_dir))

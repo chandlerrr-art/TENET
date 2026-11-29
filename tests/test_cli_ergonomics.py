@@ -7,6 +7,7 @@ import pytest
 
 from src.main import build_parser, check_protected_branch
 from src.main import _discover, run
+from src.core.audit import verify_audit
 from src.core.sandbox import Sandbox
 from src.engine.sprt import SPRTClassifier, SPRTConfig
 from src.ui.monitor import LiveMonitor
@@ -71,13 +72,21 @@ def test_python_option_parses_as_path(tmp_path: Path) -> None:
     assert args.python == runner
 
 
-def test_run_rejects_missing_python_before_starting(tmp_path: Path) -> None:
+def test_run_records_missing_python_failure(tmp_path: Path, capsys) -> None:
+    import src.main as main_module
+
     repo = tmp_path / "repo"
     repo.mkdir()
     args = build_parser().parse_args(["--repo", str(repo), "--python", str(tmp_path / "missing-python")])
-    with pytest.raises(ValueError, match="test runner Python executable does not exist or is not a file"):
-        run(args)
+    assert run(args) == 1
+    assert "test runner Python executable does not exist or is not a file" in capsys.readouterr().err
     assert not (repo / ".tenet" / "traces").exists()
+    result_dir = next(path for path in (main_module.TENET_ROOT / "traces").glob("run_*") if path.is_dir())
+    result = json.loads(next(result_dir.glob("results_*.json")).read_text(encoding="utf-8"))
+    assert result["status"] == "failed"
+    assert any(event["event_type"] == "RUN_FAILED" for event in result["events"])
+    trace = Path(result["audit"]["jsonl_path"])
+    assert verify_audit(trace) and result["audit"]["embedded_hash_chain_valid"]
 
 
 def test_discovery_and_sprt_use_custom_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
