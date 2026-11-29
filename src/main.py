@@ -184,9 +184,10 @@ def run(args: argparse.Namespace) -> int:
                 preflight.CONFIG, f"test runner Python executable does not exist or is not a file: {python_executable}")
         for label, directory in (("traces", traces_dir), ("artifacts", artifacts_dir if explicit_artifacts_dir else None)):
             if directory is not None and preflight.is_inside(directory, repository):
-                print(f"tenet: warning: {label} directory is inside the target repository and will dirty it: {directory}",
-                      file=sys.stderr)
-        print(f"tenet: test runner Python: {python_executable} [{python_source}]", file=sys.stderr)
+                LiveMonitor.print_message(
+                    f"tenet: warning: {label} directory is inside the target repository and will dirty it: {directory}",
+                    style="yellow")
+        LiveMonitor.print_message(f"tenet: test runner Python: {python_executable} [{python_source}]", style="dim")
         switch.install_signal_handlers()
         handlers_installed = True
         switch.start_sentinel_watcher()
@@ -297,13 +298,15 @@ def run(args: argparse.Namespace) -> int:
         else:
             category = classify_failure(exc)
             audit.log("RUN_FAILED", {"error_type": type(exc).__name__, "category": category})
-            print(f"tenet: [{category}] {type(exc).__name__}: {str(exc)}", file=sys.stderr)
+            LiveMonitor.print_message(f"tenet: [{category}] {type(exc).__name__}: {str(exc)}", style="bold red")
             if category == preflight.ENVIRONMENT:
-                print(f"tenet: hint: this is a runner/environment problem, not a verdict about the test "
-                      f"(python: {python_executable})", file=sys.stderr)
+                LiveMonitor.print_message(
+                    f"tenet: hint: this is a runner/environment problem, not a verdict about the test "
+                    f"(python: {python_executable})", style="yellow")
             elif category == preflight.GIT_RANGE:
-                print("tenet: hint: check --good-rev (try an explicit SHA); the range must be linear and end at HEAD",
-                      file=sys.stderr)
+                LiveMonitor.print_message(
+                    "tenet: hint: check --good-rev (try an explicit SHA); the range must be linear and end at HEAD",
+                    style="yellow")
             code = 1
     except KeyboardInterrupt:
         audit.log("RUN_INTERRUPTED", {"reason": "keyboard_interrupt"})
@@ -334,15 +337,20 @@ def run(args: argparse.Namespace) -> int:
             run_output.write(trace_path=trace_path, status=run_status, exit_code=code,
                              artifact_output_dir=artifact_output_dir)
         except Exception as exc:
-            print(f"tenet: could not write consolidated run report: {type(exc).__name__}: {exc}", file=sys.stderr)
-    print(f"tenet: trace: {trace_path}\ntenet: results: {run_output.results_path}\n"
-          f"tenet: report: {run_output.report_path}", file=sys.stderr)
-    if explicit_artifacts_dir:
-        print(f"tenet: artifacts: {artifacts_dir}", file=sys.stderr)
+            LiveMonitor.print_message(
+                f"tenet: could not write consolidated run report: {type(exc).__name__}: {exc}", style="bold red")
+    if monitor:
+        monitor.finish(status=run_status, exit_code=code, trace_path=trace_path,
+                       results_path=run_output.results_path, report_path=run_output.report_path,
+                       artifacts_path=artifact_output_dir)
     else:
-        print(f"tenet: artifacts: included in {run_output.run_dir}", file=sys.stderr)
+        LiveMonitor.print_final_summary(
+            run_id=run_id, repository=str(repository), status=run_status, exit_code=code,
+            trace_path=trace_path, results_path=run_output.results_path,
+            report_path=run_output.report_path,
+        )
     if not verify_audit(trace_path):
-        print("tenet: [internal] audit hash chain failed verification", file=sys.stderr)
+        LiveMonitor.print_message("tenet: [internal] audit hash chain failed verification", style="bold red")
         return 1
     return code
 
@@ -353,7 +361,7 @@ def main() -> None:
         raise SystemExit(run(args))
     except (ValueError, OSError) as exc:
         category = classify_failure(exc)
-        print(f"tenet: [{category}] {exc}", file=sys.stderr)
+        LiveMonitor.print_message(f"tenet: [{category}] {exc}", style="bold red")
         raise SystemExit(1)
 
 

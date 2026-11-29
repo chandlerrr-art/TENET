@@ -80,9 +80,12 @@ def test_monitor_plain_fallback_tracks_pipeline_and_sanitized_event(tmp_path: Pa
         monitor.stage("SPRT", "RUNNING")
         monitor.event({"timestamp": "now", "event_type": "SPRT_DECISION", "entry_hash": "a" * 64,
                        "payload": {"untrusted": "text"}})
-    lines = [json.loads(line) for line in stream.getvalue().splitlines()]
-    assert lines and lines[-1]["stages"]["SPRT"] == "RUNNING"
+        assert stream.getvalue() == ""
+    assert monitor.stages["SPRT"] == "RUNNING"
     assert "untrusted" not in stream.getvalue()
+    monitor.finish(status="completed", exit_code=0, trace_path="trace.jsonl",
+                   results_path="results.json", report_path="report.md")
+    assert "SPRT" in stream.getvalue() and "trace.jsonl" in stream.getvalue()
 
 
 def test_policy_approved_quarantine_emits_patch_and_commits_isolated_branch(tmp_path: Path) -> None:

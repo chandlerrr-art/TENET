@@ -86,6 +86,13 @@ and `130` for a kill-switch abort. Remote push is disabled by default; the
 explicit `--allow-remote-push` option is limited to the validated
 `agent/quarantine-*` branch.
 
+On an interactive terminal, TENET displays a Rich dashboard with execution
+stages, SPRT evidence, bisect progress, diagnosis, and policy decisions. CI and
+other non-interactive terminals receive one static Rich summary at completion.
+Pass `--no-tui` to disable the live dashboard and print one Rich-formatted
+summary without repeated updates. Every mode reports the raw trace, results,
+and Markdown report paths when the run ends.
+
 ### Running against an external repository
 
 TENET runs the *target's* tests with the *target's* interpreter. Resolution order: `--python` > `<repo>/.venv`
