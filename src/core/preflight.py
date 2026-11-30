@@ -128,13 +128,26 @@ def is_inside(path: Path, parent: Path) -> bool:
 
 # --------------------------------------------------------------------------- cleanup
 def _make_writable_and_retry(func: Callable[..., object], path: str, _exc: object) -> None:
-    """rmtree error hook: Git pack/object files are read-only on Windows (AccessDenied)."""
+    """rmtree error hook: restore write/execute permissions on read-only files and dirs."""
+    parent = os.path.dirname(path)
+    if parent and os.path.exists(parent):
+        try:
+            os.chmod(parent, os.stat(parent).st_mode | stat.S_IRWXU)
+        except OSError:
+            pass
+    if os.path.isdir(path):
+        os.chmod(path, stat.S_IRWXU)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_make_writable_and_retry)
+        else:
+            shutil.rmtree(path, onerror=_make_writable_and_retry)
+        return
     os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
     func(path)
 
 
 def rmtree_force(path: str | Path) -> None:
-    """``shutil.rmtree`` that also deletes read-only files (Windows Git objects)."""
+    """``shutil.rmtree`` that also deletes read-only files (Windows/POSIX Git objects)."""
     target = Path(path)
     if not target.exists():
         return

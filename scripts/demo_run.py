@@ -1,4 +1,4 @@
-"""Judge quickstart: deterministic fixture runs, adversarial check, and trace validation."""
+"""Demo runner: deterministic fixture scenarios, injection check, and trace validation."""
 from __future__ import annotations
 
 import argparse
@@ -269,7 +269,7 @@ def run_demo(*, force_mock: bool = False, output_dir: Path | None = None) -> int
         repo = Path(temp) / "fixture"
         ids = seed(repo)
         # Executor deliberately refuses to work when the host has main/master checked out.
-        subprocess.run(["git", "branch", "-m", "judge-fixture"], cwd=repo, check=True)
+        subprocess.run(["git", "branch", "-m", "demo-fixture"], cwd=repo, check=True)
         good_rev = "HEAD~10"
 
         print(f"[demo] Scenario A: deterministic flaky target ({mode})")

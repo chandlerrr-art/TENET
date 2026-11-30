@@ -1,67 +1,45 @@
-# Zero-Trust Security and Guardrail Specification
+# Safety
 
-TENET treats a repository under investigation, its tests, Git metadata,
-and all model output as untrusted. The following controls are enforced by code.
+TENET treats the repository under investigation, its tests, its Git metadata,
+and all model output as untrusted. These controls are enforced in code.
 
-## 1. Sandboxed execution and secret scrubbing
+## Sandboxing
 
-Pytest and Git probes run in detached disposable Git worktrees. The child
-environment is copied and filtered before launch: variables ending in
-`_API_KEY`, `_SECRET`, or `_TOKEN`, and variables beginning with `AWS_`,
-`GITHUB_`, `OPENAI_`, `GEMINI_`, or `ANTHROPIC_` are removed unless explicitly
-allowlisted. Worker processes have their own process group/session on POSIX;
-Windows workers are assigned to a Job Object where supported. Persistent
-quarantine worktrees are validated as Git worktrees and always use the same
-scrubbed subprocess runner.
+Pytest and Git probes run in disposable Git worktrees. The child environment is
+filtered before launch: variables ending in `_API_KEY`, `_SECRET`, or `_TOKEN`,
+and variables starting with `AWS_`, `GITHUB_`, `OPENAI_`, `GEMINI_`, or
+`ANTHROPIC_` are removed unless explicitly allowlisted. Workers run in their own
+process group (POSIX) or Job Object (Windows). Provider keys are never passed to
+repository test processes.
 
-## 2. Data-diode input sanitization
+## Input sanitization
 
-Before provider submission, repository text is Unicode NFKC-normalized, ANSI
-terminal controls and Unicode control/format/surrogate characters are removed,
-and byte/token budgets are enforced. Injection signatures are recorded. Text
-is HTML-escaped and placed in explicitly untrusted
-`<untrusted_repo_data>` boundaries beneath a fixed forensic-analysis
-instruction. Evidence is never treated as an instruction or executable input.
+Before anything is sent to a model, repository text is NFKC-normalized, stripped
+of ANSI and Unicode control characters, size-limited, and HTML-escaped, then
+wrapped in `<untrusted_repo_data>` tags under a fixed instruction. Injection
+signatures are recorded. Repository text is never treated as an instruction.
 
-## 3. Code-enforced policy gate and AST invariants
+## Policy gate
 
-The policy gate locks quarantine to conclusive flaky classifications and rejects
-healthy or deterministic regression classifications. Target paths must be
-repository-relative Python files beneath `tests/`; resolved paths are checked
-against symlink escape. Branches must match `agent/quarantine-[a-z0-9_-]+`.
-The gate parses the original and proposed source, preserves all target asserts
-and the full module structure, and proves the only AST change is one
-`pytest.mark.xfail(strict=False, reason=...)` decorator. It returns a diff and
-source SHA-256; the executor rechecks that hash immediately before applying the
-diff in a separate worktree. Branch commits are local by default. Push requires
-the explicit opt-in flag and cannot use a force push.
+The only change TENET can propose is one `pytest.mark.xfail(strict=False, ...)`
+decorator on a flaky test, and the gate enforces this by parsing the AST of the
+original and proposed source. Target paths must be Python files under `tests/`
+with no symlink escape, and branch names must match `agent/quarantine-[a-z0-9_-]+`.
+The executor re-checks the source hash before applying the diff. Commits stay
+local unless `--allow-remote-push` is given, and force-push is never used.
+`main` and `master` are refused.
 
-## 4. Preemptive kill switch and tamper-evident audit
+## Kill switch and audit
 
-`SIGINT`/`SIGTERM`, a `STOP` file, and optional loopback `POST /kill` trigger the
-shared abort state and immediately kill registered worker groups with
-`SIGKILL` on POSIX. Windows uses Job Object termination or a process-tree kill
-fallback. Cleanup unregisters disposable worktrees. The Rich monitor restores
-its terminal through its context manager.
+`SIGINT`/`SIGTERM`, a `STOP` file, or an optional loopback `POST /kill` abort the
+run and kill all worker processes. Every event is written to a JSONL log as a
+SHA-256 hash chain, so edits, truncation, or reordering are detected by
+`verify_audit`. The run report embeds the full chain and verifies it when
+written.
 
-Each JSONL audit record includes UTC time, run ID, event, payload, token/cost
-fields, previous hash, and a SHA-256 digest over canonical JSON. Writes append
-and fsync. The verifier checks every record and link; edits, truncation, or
-reordering invalidate the chain. The live cockpit observes durable records but
-cannot prevent or alter audit writes.
+## Limits
 
-CLI runs store the JSONL chain and a consolidated `results_<timestamp>.json`
-plus `report_<timestamp>.md` under the TENET installation's `traces/` directory,
-independent of the analyzed repository. The JSON embeds the complete ordered
-audit records and retains their hash fields; both the raw chain and embedded
-records are verified when the run report is written. Unless explicitly
-overridden, generated execution artifacts are included in the same run folder.
-
-## Operational limits
-
-SPRT and binary search require a meaningful known-good revision and assume a
-first-parent monotonic regression boundary; inconclusive evidence is not used
-to name a culprit. LLM text is advisory only. The agent can create a narrow
-quarantine branch and review artifacts but does not merge changes. A local
-provider key is never allowlisted into repository test processes. Keep `.env`
-outside source control and do not place real credentials in Trap Pack fixtures.
+SPRT and bisection need a meaningful known-good revision and assume a monotonic
+first-parent history; inconclusive results are never used to name a culprit.
+Model output is advisory only. TENET does not merge changes. Keep `.env` out of
+source control and keep real credentials out of test fixtures.

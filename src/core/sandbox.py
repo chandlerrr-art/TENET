@@ -44,7 +44,8 @@ class Sandbox:
         self.repository = Path(repository).resolve()
         self.kill_switch = kill_switch or KillSwitch()
         self.allow_env = tuple(allow_env)
-        self.python_executable = str(Path(python_executable).resolve()) if python_executable else sys.executable
+        # Preserve venv symlink paths; .resolve() jumps to the base interpreter and drops site-packages.
+        self.python_executable = os.path.abspath(python_executable) if python_executable else sys.executable
         self.audit_logger = audit_logger
 
     def _log(self, event: str, payload: dict[str, object]) -> None:

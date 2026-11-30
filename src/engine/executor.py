@@ -109,7 +109,12 @@ class Executor:
             if not any(marker in output.upper() for marker in ("XFAIL", "XPASS")):
                 raise ExecutorError("pytest did not report the target as XFAIL or XPASS")
             self._git(tree, "add", "--", decision.target_test_file)
-            self._git(tree, "commit", "-m", f"chore(quarantine): isolate flaky test {nodeid}")
+            self._git(
+                tree,
+                "-c", "user.name=TENET",
+                "-c", "user.email=tenet@local",
+                "commit", "-m", f"chore(quarantine): isolate flaky test {nodeid}",
+            )
             committed = True
             patch = self._git(tree, "format-patch", "-1", "--stdout")
             (out / "quarantine.patch").write_text(patch, encoding="utf-8")

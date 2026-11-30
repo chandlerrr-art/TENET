@@ -1,2 +1,0 @@
--r requirements-phase3.txt
-rich>=13.7,<15

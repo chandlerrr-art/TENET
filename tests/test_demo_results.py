@@ -12,7 +12,8 @@ from scripts.demo_run import _write_trap_pack_results
 
 
 def test_repeated_trap_pack_results_stay_under_tmp_path(tmp_path: Path) -> None:
-    repository_trace_entries = {path.name for path in (ROOT / "traces").iterdir()}
+    repo_traces = ROOT / "traces"
+    repository_trace_entries = {path.name for path in repo_traces.iterdir()} if repo_traces.exists() else set()
     traces = tmp_path / "traces"
     traces.mkdir()
     scenarios = [{
@@ -46,4 +47,5 @@ def test_repeated_trap_pack_results_stay_under_tmp_path(tmp_path: Path) -> None:
         assert "BLOCKED" in report and "PASS" in report
 
     assert len(result_dirs) == 2
-    assert {path.name for path in (ROOT / "traces").iterdir()} == repository_trace_entries
+    after_entries = {path.name for path in repo_traces.iterdir()} if repo_traces.exists() else set()
+    assert after_entries == repository_trace_entries
