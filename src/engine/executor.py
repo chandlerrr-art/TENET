@@ -89,8 +89,6 @@ class Executor:
             if hashlib.sha256(original).hexdigest() != decision.expected_source_sha256:
                 raise ExecutorError("target source changed after AST policy verification")
             proposed = decision.unified_diff
-            # Apply only the exact approved unified diff; git apply rejects fuzz/partial application.
-            # Use a temporary patch file because Sandbox deliberately disables stdin.
             patchfile = tree.parent / f"tenet-{run_id}.patch"
             try:
                 patchfile.write_bytes(proposed.encode("utf-8"))
@@ -104,8 +102,6 @@ class Executor:
             if test.returncode not in (0, 1):
                 raise ExecutorError("pytest could not verify the quarantined test")
             output = (test.stdout + test.stderr).decode("utf-8", "replace")
-            # A flaky test can pass on the verification trial. With strict=False,
-            # both XFAIL and XPASS prove that pytest honored the marker cleanly.
             if not any(marker in output.upper() for marker in ("XFAIL", "XPASS")):
                 raise ExecutorError("pytest did not report the target as XFAIL or XPASS")
             self._git(tree, "add", "--", decision.target_test_file)
@@ -121,11 +117,9 @@ class Executor:
             (out / "PR_DESCRIPTION.md").write_text(description, encoding="utf-8")
             self.audit_logger.log("QUARANTINE_ARTIFACTS_EMITTED", {"branch": branch, "artifact_dir": str(out), "dry_run": dry_run})
             if allow_remote_push:
-                # Remote writes are deliberately explicit and only target the validated agent branch.
                 self._git(tree, "push", "origin", branch)
             return out
         finally:
             self.sandbox.remove_worktree(tree)
             if branch_created and not committed:
-                # Roll back a partially prepared local ref when verification fails.
                 self.sandbox.run_in_worktree(["git", "branch", "-D", branch], self.repository, cleanup=True)

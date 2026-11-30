@@ -41,9 +41,6 @@ class KillSwitch:
     def register(self, process: subprocess.Popen[bytes]) -> None:
         with self._lock:
             if os.name != "nt" and process.poll() is None:
-                # killpg(pid, ...) is safe only when the worker created its own
-                # session/process group. Reject unsafe registrations instead of
-                # silently falling back to killing just the direct child.
                 try:
                     process_group = os.getpgid(process.pid)
                 except ProcessLookupError:
@@ -72,7 +69,6 @@ class KillSwitch:
         if not kernel.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(process._handle)):
             error = ctypes.get_last_error()
             kernel.CloseHandle(ctypes.c_void_p(job))
-            # Nested-job restrictions vary by host; retain taskkill fallback.
             if error not in (5, 87):
                 raise OSError(error, "AssignProcessToJobObject failed")
             return

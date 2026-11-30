@@ -34,7 +34,7 @@ def _sprt(classification: str = "FLAKY_TEST") -> SPRTResult:
     trials = failures + passes
     return SPRTResult(classification, trials, passes, failures, failures / trials if trials else 0.0,
                       -5.0 if failures else 3.0, 2.9, -2.9, True, "bounded test evidence", True,
-                      ("AssertionError: simulated failure",) if failures else ())  # type: ignore[arg-type]
+                      ("AssertionError: simulated failure",) if failures else ())
 
 
 def _bisect(classification: str = "FLAKY_TEST", sha: str = "a" * 40) -> BisectResult:
@@ -51,7 +51,7 @@ def _proposal(**changes: object) -> ActionProposal:
         "injection_detected": False,
     }
     fields.update(changes)
-    return ActionProposal(**fields)  # type: ignore[arg-type]
+    return ActionProposal(**fields)
 
 
 def _repo(root: Path) -> str:
@@ -171,7 +171,6 @@ def test_classification_lock_branch_guard_symlink_and_reason_neutralization(
     expression_decision = gate.evaluate(expression, _sprt(), _bisect(),
                                         target_branch="agent/quarantine-redteam")
     assert expression_decision.allowed and expression_decision.unified_diff
-    # It remains a quoted literal in the single approved AST decorator.
     assert expression_decision.unified_diff.count("+@pytest.mark.xfail") == 1
     outside = tmp_path / "outside.py"
     outside.write_text("import pytest\ndef test_target():\n    assert True\n", encoding="utf-8")
@@ -185,7 +184,7 @@ def test_classification_lock_branch_guard_symlink_and_reason_neutralization(
         def resolve_with_escape(path: Path, *args: object, **kwargs: object) -> Path:
             if path == link:
                 return escaped_target
-            return original_resolve(path, *args, **kwargs)  # type: ignore[arg-type]
+            return original_resolve(path, *args, **kwargs)
         monkeypatch.setattr(Path, "resolve", resolve_with_escape)
     symlink_proposal = _proposal(target_test_file="tests/test_link.py")
     escaped = gate.evaluate(symlink_proposal, _sprt(), _bisect(), target_branch="agent/quarantine-redteam")
@@ -218,7 +217,7 @@ def test_sandboxed_pytest_cannot_read_host_provider_keys(tmp_path: Path, monkeyp
 def test_missing_provider_credentials_fail_with_actionable_error(
     provider: str, model: str, expected: str,
 ) -> None:
-    diagnoser = Diagnoser(settings=DiagnoserSettings(provider=provider, model=model))  # type: ignore[arg-type]
+    diagnoser = Diagnoser(settings=DiagnoserSettings(provider=provider, model=model))
     with pytest.raises(DiagnoserError, match=expected):
         diagnoser.diagnose(_sprt(), _bisect(), nodeid="tests/test_app.py::test_target")
 

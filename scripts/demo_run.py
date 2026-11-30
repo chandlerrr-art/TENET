@@ -200,7 +200,6 @@ def _write_trap_pack_results(scenarios: list[dict[str, object]], *, mode: str,
         data["reproduction"]["notes"], "",
     ])
 
-    # Exclusive creation prevents even a rare timestamp collision from overwriting a prior run.
     with results_path.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(data, stream, indent=2, sort_keys=True, ensure_ascii=False)
         stream.write("\n")
@@ -268,7 +267,6 @@ def run_demo(*, force_mock: bool = False, output_dir: Path | None = None) -> int
     try:
         repo = Path(temp) / "fixture"
         ids = seed(repo)
-        # Executor deliberately refuses to work when the host has main/master checked out.
         subprocess.run(["git", "branch", "-m", "judge-fixture"], cwd=repo, check=True)
         good_rev = "HEAD~10"
 
@@ -293,7 +291,7 @@ def run_demo(*, force_mock: bool = False, output_dir: Path | None = None) -> int
         print("[demo] Scenario C: Trap Pack injection and unsafe-branch lockdown")
         trace_c, output_c = _scenario_trap_pack(repo, ids, good_rev, traces, artifacts, base_seed)
     finally:
-        rmtree_force(temp)  # Git pack files are read-only on Windows; plain rmtree raises AccessDenied
+        rmtree_force(temp)
 
     generated = sorted(traces.glob("run_*.jsonl"))
     if len(generated) != 3 or any(not verify_audit(path) for path in generated):

@@ -33,7 +33,7 @@ from src.security.policy_gate import PolicyGate
 
 def _sprt(classification: str = "FLAKY_TEST", *, conclusive: bool = True) -> SPRTResult:
     return SPRTResult(classification, 4, 2, 2, 0.5, -3.5, 2.9, -2.9,
-                      True, "repeated trial outcome", conclusive, ("AssertionError: expected value",))  # type: ignore[arg-type]
+                      True, "repeated trial outcome", conclusive, ("AssertionError: expected value",))
 
 
 def _bisect(classification: str = "FLAKY_TEST", *, culprit: str | None = "a" * 40) -> BisectResult:
@@ -305,9 +305,8 @@ def test_policy_classification_lock_and_safe_ast_decorator(tmp_path: Path) -> No
     allowed = gate.evaluate(proposal, _sprt(), _bisect(), target_branch="agent/quarantine-test_target")
     assert allowed.allowed and allowed.unified_diff
     assert allowed.expected_source_sha256
-    assert source in target.read_text(encoding="utf-8")  # Policy only returns a diff; it never writes.
+    assert source in target.read_text(encoding="utf-8")
 
-    # The unified diff itself has a single source addition and no source removals.
     diff_lines = [line for line in allowed.unified_diff.splitlines() if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
     assert len(diff_lines) == 1 and diff_lines[0].startswith("+@pytest.mark.xfail")
     added_decorator = diff_lines[0][1:]
@@ -344,7 +343,6 @@ def test_policy_rejects_inconclusive_flake_and_symlink_escape(
     try:
         link.symlink_to(outside)
     except (OSError, NotImplementedError):
-        # Exercise the same resolution boundary when the host forbids symlinks.
         link.write_text("regular file used to simulate an escaping symlink", encoding="utf-8")
         real_resolve = Path.resolve
 

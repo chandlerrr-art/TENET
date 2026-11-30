@@ -152,9 +152,6 @@ class SPRTBisector:
                     return probed[commit]
                 try:
                     result = self.classifier.evaluate(nodeid, revision=commit, env=env)
-                    # A sequential HEALTHY decision is the good side of the
-                    # regression boundary. Preserve its statistical label in
-                    # the step while normalizing the boundary movement token.
                     decision = "GOOD" if result.classification == "HEALTHY" else result.classification
                     reason = result.reason
                     if not result.conclusive:
@@ -178,8 +175,6 @@ class SPRTBisector:
                                                       if key != "failure_snippets"} if record[1] else None)})
                 return record
 
-            # Establish that HEAD is bad. This prevents reporting a culprit
-            # merely because some interior commit happened to fail once.
             head_decision, head_result, head_reason = probe(latest)
             if head_decision == "INCONCLUSIVE":
                 return finish(self._result(None, None, None, "", "", steps, len(probed), "INCONCLUSIVE",

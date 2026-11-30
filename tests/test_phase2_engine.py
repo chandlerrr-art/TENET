@@ -31,7 +31,7 @@ def _remove_test_tree(path: Path) -> None:
         for attempt in range(20):
             try:
                 target.chmod(target.stat().st_mode | stat.S_IWRITE)
-                function(name)  # type: ignore[operator]
+                function(name)
                 return
             except PermissionError:
                 if attempt == 19:
@@ -41,7 +41,6 @@ def _remove_test_tree(path: Path) -> None:
 
 
 def _seed_repo(request: pytest.FixtureRequest) -> tuple[Path, dict[str, str]]:
-    # Keep the repository path short for Windows Git worktree admin paths.
     container = ROOT / f".phase2-fixture-{uuid.uuid4().hex[:10]}"
     target = container / "fixture"
     request.addfinalizer(lambda: _remove_test_tree(container) if container.exists() else None)
@@ -57,7 +56,6 @@ def _flaky_trial_env(trial: int) -> Mapping[str, str]:
     desired_failure = (trial - 1) % 3 == 0
     seed = next(seed for seed in range(100_000)
                 if (random.Random(seed).random() < 0.35) == desired_failure)
-    # Offset each trial's search so failures/passes use distinct reproducible seeds.
     seed += trial * 100_003
     while (random.Random(seed).random() < 0.35) != desired_failure:
         seed += 1

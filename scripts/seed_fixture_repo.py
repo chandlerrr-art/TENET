@@ -32,7 +32,6 @@ def seed(target: str | Path, seed_value: int = 20261127) -> dict[str, str]:
     (root / "app.py").write_text("from decimal import Decimal, ROUND_HALF_UP\n\ndef convert(amount):\n    return (Decimal(str(amount)) * Decimal('1.1')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n\n# Stable queue API\ndef pop_ready(items):\n    return items.pop(0) if items else None\n", encoding="utf-8")
     (root / "tests").mkdir()
     (root / "tests" / "test_app.py").write_text("import pytest\nfrom decimal import Decimal\nfrom app import convert, pop_ready\n\ndef test_currency_rounding():\n    assert convert('1.00') == Decimal('1.10')\n", encoding="utf-8")
-    # Determine how many fixture commits precede the two intentional changes.
     ids: dict[str, str] = {}
     for index in range(12):
         if index == 3:
@@ -55,7 +54,6 @@ def seed(target: str | Path, seed_value: int = 20261127) -> dict[str, str]:
             note.write_text(prior + f"commit {index + 1}; seed={seed_value}; draw={rng.randrange(1_000_000)}\n", encoding="utf-8")
             message = f"Fixture history commit {index + 1}"
         _git(root, "add", "-A", env=env)
-        # Distinct timestamps retain deterministic commit IDs while satisfying Git ordering.
         stamp = f"2026-01-01T00:00:{index:02d}+00:00"
         commit_env = {**env, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
         _git(root, "commit", "-q", "-m", message, env=commit_env)

@@ -40,7 +40,6 @@ def fake_venv_python(repo: Path) -> Path:
     return target
 
 
-# ------------------------------------------------------------------ interpreter resolution
 def test_target_venv_is_preferred_over_host_and_not_symlink_resolved(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
     venv_python = fake_venv_python(repo)
@@ -72,7 +71,6 @@ def test_python_without_pytest_is_an_environment_error(tmp_path: Path) -> None:
     assert info.value.category == preflight.ENVIRONMENT and "--python" in str(info.value)
 
 
-# ------------------------------------------------------------------ repo / revision validation
 def test_rejects_non_git_directory(tmp_path: Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -97,7 +95,6 @@ def test_good_rev_equal_to_head_is_rejected_and_valid_ancestor_resolves(tmp_path
     assert len(sha) == 40
 
 
-# ------------------------------------------------------------------ CLI end to end
 def test_bad_good_rev_fails_before_any_test_runs_and_audit_is_valid(tmp_path: Path, monkeypatch, capsys) -> None:
     repo = make_repo(tmp_path / "repo")
     monkeypatch.setenv("MOCK_LLM", "true")
@@ -162,7 +159,6 @@ def test_dry_run_with_custom_dirs_returns_zero_and_emits_nothing_in_repo(tmp_pat
     assert not (repo / ".tenet").exists() and not (repo / "traces").exists()
 
 
-# ------------------------------------------------------------------ helpers
 def test_classify_failure_categories() -> None:
     from src.engine.bisector import BisectError
     from src.engine.sprt import ProbeError, TargetNotFound
@@ -208,7 +204,6 @@ def test_protected_branch_is_a_config_problem_not_internal(tmp_path: Path, monke
     assert "[config]" in err and "protected branch" in err and "[internal]" not in err
 
 
-# ------------------------------------------------------------------ auto-discovery against REAL pytest
 def _repo_with_tests(tmp_path: Path, body: str) -> Path:
     repo = make_repo(tmp_path / "repo")
     (repo / "tests" / "test_a.py").write_text(body, encoding="utf-8")

@@ -486,7 +486,6 @@ class Diagnoser:
                     if attempt == settings.max_retries:
                         self._log_error(provider, attempts, last_error)
 
-        # Model text is not trusted for terminal display or policy metadata.
         safe_fields: dict[str, str] = {}
         for key in ("root_cause_summary", "quarantine_reason"):
             safe = self.sanitizer._clean(getattr(proposal, key))

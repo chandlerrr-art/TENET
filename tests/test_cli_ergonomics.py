@@ -101,7 +101,7 @@ def test_no_tui_renders_one_rich_summary_for_all_outcomes(
                           no_tui=True, stream=stream)
     with monitor:
         status, code = _drive_monitor(monitor, classification, allowed=allowed, interrupted=interrupted)
-        assert stream.getvalue() == ""  # no repeated snapshots in static mode
+        assert stream.getvalue() == ""
     monitor.finish(status=status, exit_code=code, trace_path="trace.jsonl",
                    results_path="results.json", report_path="report.md")
     output = stream.getvalue()

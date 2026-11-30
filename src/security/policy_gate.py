@@ -132,7 +132,6 @@ class PolicyGate:
             return self._decision(not violations, violations, None, None, None, None,
                                   classification, bisect_classification)
 
-        # This is the only action that can produce a source diff.
         if classification in {"DETERMINISTIC_REGRESSION", "HEALTHY"} or bisect_classification in {
             "DETERMINISTIC_REGRESSION", "HEALTHY"
         }:
@@ -219,7 +218,6 @@ class PolicyGate:
         target_copy.decorator_list.insert(0, decorator)
         ast.fix_missing_locations(decorated)
 
-        # Prove module AST differs by only the exact decorator just inserted.
         proof_tree = copy.deepcopy(decorated)
         self._functions(proof_tree, proposal.target_function_name)[0].decorator_list.pop(0)
         before_functions = sum(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -246,7 +244,6 @@ class PolicyGate:
             lines.insert(earliest - 1, marker)
             modified = "".join(lines)
             modified_tree = ast.parse(modified, filename=relative)
-            # Parsing emitted source is part of the proof, not merely a diff check.
             emitted_target = self._functions(modified_tree, proposal.target_function_name)
             if len(emitted_target) != 1 or self._assert_dump(emitted_target[0]) != original_asserts:
                 raise ValueError("emitted source failed target AST proof")

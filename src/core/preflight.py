@@ -13,12 +13,11 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-# Failure categories surfaced in CLI output and the audit trail.
-CONFIG = "config"            # bad CLI arguments / paths
-GIT_RANGE = "git-range"      # --good-rev does not resolve or is not an ancestor of HEAD
-ENVIRONMENT = "environment"  # interpreter / dependency / collection problems
-TARGET = "target"            # the requested test does not exist at HEAD
-INTERNAL = "internal"        # anything else (a TENET bug)
+CONFIG = "config"
+GIT_RANGE = "git-range"
+ENVIRONMENT = "environment"
+TARGET = "target"
+INTERNAL = "internal"
 
 
 class PreflightError(ValueError):
@@ -29,10 +28,9 @@ class PreflightError(ValueError):
         self.category = category
 
 
-# --------------------------------------------------------------------------- python
 _VENV_CANDIDATES = (
-    Path(".venv") / "Scripts" / "python.exe",   # Windows
-    Path(".venv") / "bin" / "python",           # POSIX
+    Path(".venv") / "Scripts" / "python.exe",
+    Path(".venv") / "bin" / "python",
     Path("venv") / "Scripts" / "python.exe",
     Path("venv") / "bin" / "python",
 )
@@ -72,7 +70,6 @@ def check_python_has_pytest(python: Path, *, timeout: float = 60) -> str:
     return done.stdout.strip()
 
 
-# --------------------------------------------------------------------------- git
 def _git(repository: Path, *args: str) -> subprocess.CompletedProcess[str]:
     git = shutil.which("git")
     if not git:
@@ -111,10 +108,9 @@ def validate_good_rev(repository: Path, good_rev: str) -> str:
     return sha
 
 
-# --------------------------------------------------------------------------- outputs
 def default_output_root(repository: Path | None = None) -> Path:
     """Return TENET's installation root, independent of the analyzed repository."""
-    del repository  # Retained as an optional argument for caller compatibility.
+    del repository
     return Path(__file__).resolve().parents[2]
 
 
@@ -126,7 +122,6 @@ def is_inside(path: Path, parent: Path) -> bool:
         return False
 
 
-# --------------------------------------------------------------------------- cleanup
 def _make_writable_and_retry(func: Callable[..., object], path: str, _exc: object) -> None:
     """rmtree error hook: Git pack/object files are read-only on Windows (AccessDenied)."""
     os.chmod(path, stat.S_IWRITE | stat.S_IREAD)

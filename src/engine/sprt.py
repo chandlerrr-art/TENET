@@ -201,8 +201,6 @@ class SPRTClassifier:
             rate = failures / trials if trials else 0.0
             conclusive = decision is not None
             if decision is None:
-                # At the hard cap report the empirical bucket but mark it
-                # inconclusive; a bisector must never move a boundary on it.
                 if failures == 0:
                     decision = "HEALTHY"
                 elif rate >= cfg.deterministic_rate:
@@ -219,8 +217,6 @@ class SPRTClassifier:
             result = SPRTResult(decision, trials, passes, failures, rate, llr, upper, lower,
                                 early, reason, conclusive, tuple(snippets))
             decision_payload = asdict(result)
-            # Test output can contain repository/user data; keep audit evidence
-            # statistical and structured rather than copying raw tracebacks.
             decision_payload.pop("failure_snippets", None)
             self._log("sprt_decision", {"nodeid": nodeid, "revision": revision,
                                         **decision_payload, "elapsed_seconds": time.monotonic() - started})

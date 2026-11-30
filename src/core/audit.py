@@ -73,7 +73,6 @@ class AuditLogger:
     def _read_tail(self) -> str:
         if not self.path.exists() or self.path.stat().st_size == 0:
             return "0" * 64
-        # Refuse to extend a broken log; appending would conceal its damaged state.
         if not verify_audit(self.path):
             raise ValueError(f"Existing audit chain is invalid: {self.path}")
         with self.path.open("rb") as stream:
@@ -100,7 +99,6 @@ class AuditLogger:
             line = _canonical({**record, "entry_hash": digest}) + b"\n"
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             try:
-                # A single O_APPEND write avoids interleaved records between writers.
                 written = os.write(fd, line)
                 if written != len(line):
                     raise OSError("short append while writing audit record")
@@ -113,7 +111,6 @@ class AuditLogger:
                 try:
                     callback(complete)
                 except Exception:
-                    # A broken cockpit must never stop durable audit recording.
                     continue
             return complete
 

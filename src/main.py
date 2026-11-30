@@ -26,7 +26,6 @@ from src.ui.monitor import LiveMonitor
 TENET_ROOT = Path(__file__).resolve().parents[1]
 
 
-# pytest's short summary prints "FAILED <nodeid> - <message>" (status first); -v prints "<nodeid> FAILED".
 _SUMMARY_NODEID = re.compile(r"^(?:FAILED|ERROR)\s+(\S+\.py::.+?)(?:\s+-\s.*)?\s*$", re.M)
 _VERBOSE_NODEID = re.compile(r"^(\S+\.py::\S+)\s+(?:FAILED|ERROR)\b", re.M)
 _COLLECTION_ERROR = re.compile(r"^ERROR\s+\S+\.py\b(?!::)|ERROR collecting|errors? during collection", re.M)
@@ -49,7 +48,6 @@ def _discover(sandbox: Sandbox, repo: Path, python_executable: Path | str | None
     if found:
         return found
     if _COLLECTION_ERROR.search(text):
-        # --tb=no hides the reason; re-run collection only, with one-line tracebacks, to surface the real error.
         try:
             again = sandbox.run([runner, "-m", "pytest", "-q", "--collect-only", "--tb=line"], revision="HEAD", timeout=120)
             detail_text = (again.stdout + again.stderr).decode("utf-8", "replace")
@@ -163,7 +161,7 @@ def classify_failure(exc: BaseException) -> str:
     if isinstance(exc, TargetNotFound):
         return preflight.TARGET
     if isinstance(exc, (ProbeError, SandboxError, TimeoutError)):
-        return preflight.ENVIRONMENT      # collection/plugin errors, git/worktree/runner failures
+        return preflight.ENVIRONMENT
     if isinstance(exc, BisectError):
         return preflight.GIT_RANGE
     if isinstance(exc, (ValueError, OSError)):
@@ -196,8 +194,6 @@ def run(args: argparse.Namespace) -> int:
         artifacts_dir = args.artifacts_dir.resolve()
         artifact_run_id = run_id
     else:
-        # Executor's existing <artifacts_dir>/<run_id> layout points directly
-        # into this run folder without creating a separate artifacts tree.
         artifacts_dir = run_output.run_dir.parent
         artifact_run_id = run_output.run_dir.name
     artifact_output_dir = artifacts_dir / artifact_run_id
@@ -240,10 +236,9 @@ def run(args: argparse.Namespace) -> int:
                                   "python": str(python_executable), "python_source": python_source,
                                   "good_rev": good_rev, "trace_path": str(trace_path),
                                   "results_dir": str(run_output.run_dir), "dry_run": args.dry_run})
-        # Fail fast, inside the audited block, before any test is executed.
         preflight.validate_repository(repository)
         pytest_version = preflight.check_python_has_pytest(python_executable)
-        if args.good_rev is not None:      # an explicit range must be sane; the default is checked by the bisector
+        if args.good_rev is not None:
             preflight.validate_good_rev(repository, args.good_rev)
         audit.log("PREFLIGHT_OK", {"pytest": pytest_version, "good_rev": good_rev})
         check_protected_branch(repository, allow=args.allow_remote_push or args.allow_protected_branch)
@@ -303,7 +298,6 @@ def run(args: argparse.Namespace) -> int:
                     diagnosis = Diagnoser(settings=settings, kill_switch=switch, audit_logger=audit).diagnose(
                         sprt, bisect, nodeid=nodeid,
                         artifacts={"source_excerpt": test_source[:12000], "diff_hunks": diff[:12000]})
-                    # Provider accounting is emitted as an audit entry and streamed by the listener.
                     set_stage("SANITIZE & DIAGNOSE", "DONE")
                     branch = f"agent/quarantine-{run_id[:12]}"
                     gate = PolicyGate(tree, kill_switch=switch, audit_logger=audit)

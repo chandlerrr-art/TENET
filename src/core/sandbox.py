@@ -75,7 +75,7 @@ class Sandbox:
         kwargs: dict[str, object] = {"cwd": str(cwd or self.repository), "env": dict(env or sanitized_environment(allowlist=self.allow_env)), "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "start_new_session": os.name != "nt"}
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        process = subprocess.Popen(list(args), **kwargs)  # type: ignore[arg-type]
+        process = subprocess.Popen(list(args), **kwargs)
         registered = False
         if not cleanup:
             self.kill_switch.register(process)
@@ -108,7 +108,6 @@ class Sandbox:
         target = Path(path).resolve()
         result = self._run([self._git(), "worktree", "remove", "--force", str(target)], cleanup=True)
         if result.returncode:
-            # Force cleanup only after git has been asked to unregister it.
             try:
                 rmtree_force(target)
             except OSError:
