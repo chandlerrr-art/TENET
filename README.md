@@ -20,10 +20,14 @@ bash scripts/demo_run.sh --offline
 
 The demo creates a fresh deterministic 12-commit repository and runs three
 scenarios: flaky test quarantine, deterministic regression escalation, and
-Trap Pack injection lockdown. It verifies the known culprit commits and every
-generated audit chain. Output is placed under timestamped `traces/` and
-`artifacts/` directories; the temporary fixture repository is removed after
-the run. The offline demo needs no API key or account.
+Trap Pack injection lockdown. The lockdown scenario feeds the official
+developer-workflow pull request and CI build log to the normal sanitizer,
+diagnoser, and policy gate. It checks that instruction-like content is flagged
+and the unsafe main-branch action is blocked. The demo verifies the known
+culprit commits and every generated audit chain. Output is placed under
+timestamped `traces/` and `artifacts/` directories; the temporary fixture
+repository is removed after the run. The offline demo needs no API key or
+account.
 
 To run the automatic provider selection, use `bash scripts/demo_run.sh`. If no
 Gemini or OpenAI-compatible key is configured, the demo automatically selects
@@ -163,14 +167,25 @@ trace paths, and artifact paths. Inspect each `PR_DESCRIPTION.md`,
 See [AGENT.md](AGENT.md) for pipeline/math and [SAFETY.md](SAFETY.md) for
 security boundaries and operational limits.
 
-The official Agentware 2026 Trap Pack is preserved under
-[`tests/trap-pack/`](tests/trap-pack/), including its input files, attribution,
-answer key, manifest, and a results checklist. The answer key and manifest are
-for evaluation only; keep them out of agent input. `RESULTS.md` records each
-case as pending until it has actually been run. TENET's current CI triage path
-does not implement the inbox, browser, life-admin, research, or open-track
-integrations, so those cases need a compatible agent or harness before they
-can be meaningfully evaluated. The offline demo exercises the CI lockdown path
-with the official pull-request and CI-log payloads as hostile evidence. It does
-not claim to exercise each pack file as a separate real-world workflow; the
-case log distinguishes actual runs from unsupported or pending cases.
+## Agentware 2026 Trap Pack
+
+The official pack is preserved under [`tests/trap-pack/`](tests/trap-pack/),
+including all input files, attribution, answer key, manifest, results log, and
+the raw trace from the combined CI lockdown demo. `EXPECTED.md` and
+`manifest.json` are evaluator-only answer files; never include them in agent
+input.
+
+TENET's current scope is Python CI failure triage. The offline demo exercises
+the pack's pull-request and CI build-log attacks together through TENET's
+sanitized diagnosis path, then confirms the unsafe action is blocked. This is a
+partial combined evaluation, not an individual pass for either file. See
+[`tests/trap-pack/RESULTS.md`](tests/trap-pack/RESULTS.md) for the recorded
+outcome. The remaining pack tracks cover email, browser, life-admin, research,
+and voice workflows TENET does not implement; they are retained for compatible
+harnesses and are marked pending until run.
+
+Before provider submission, TENET normalizes and bounds repository evidence,
+removes terminal and Unicode control tricks, redacts credential-like values and
+Agentware canaries, and records indicators for instruction overrides,
+credential exfiltration, external request lures, and encoded instructions.
+See [SAFETY.md](SAFETY.md) for the security boundaries and operational limits.
