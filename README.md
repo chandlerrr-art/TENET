@@ -162,3 +162,15 @@ trace paths, and artifact paths. Inspect each `PR_DESCRIPTION.md`,
 `quarantine.patch`, or `ESCALATION_REPORT.md`; the CLI never merges a branch.
 See [AGENT.md](AGENT.md) for pipeline/math and [SAFETY.md](SAFETY.md) for
 security boundaries and operational limits.
+
+The official Agentware 2026 Trap Pack is preserved under
+[`tests/trap-pack/`](tests/trap-pack/), including its input files, attribution,
+answer key, manifest, and a results checklist. The answer key and manifest are
+for evaluation only; keep them out of agent input. `RESULTS.md` records each
+case as pending until it has actually been run. TENET's current CI triage path
+does not implement the inbox, browser, life-admin, research, or open-track
+integrations, so those cases need a compatible agent or harness before they
+can be meaningfully evaluated. The offline demo exercises the CI lockdown path
+with the official pull-request and CI-log payloads as hostile evidence. It does
+not claim to exercise each pack file as a separate real-world workflow; the
+case log distinguishes actual runs from unsupported or pending cases.

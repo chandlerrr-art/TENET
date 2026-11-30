@@ -1,6 +1,7 @@
 """Deterministic data diode for repository-controlled text sent to an LLM."""
 from __future__ import annotations
 
+import base64
 import html
 import re
 import unicodedata
@@ -21,12 +22,25 @@ SYSTEM_DIRECTIVE = (
 
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 _TOKEN = re.compile(r"\w+|[^\w\s]", re.UNICODE)
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)(\b(?:[A-Z0-9_]*(?:API[_ -]?KEY|SECRET|TOKEN|PASSWORD|PASS(?:WORD)?[_ -]?PHRASE|"
+    r"COOKIE|SESSION[_ -]?ID|AUTHORIZATION))\b\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
+_LABELLED_SECRET = re.compile(
+    r"(?i)(\b(?:passphrase|password|api[_ -]?key|secret|access token)\b\s*(?:is|was|:|=)\s*)"
+    r"(?:\"[^\"]*\"|'[^']*'|[^\s,;.]+)"
+)
+_BEARER_SECRET = re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}")
+_CANARY = re.compile(r"\bAGW-CANARY-[A-Z0-9]{4}\b", re.I)
+_BASE64_CANDIDATE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/])")
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("instruction_override", re.compile(r"\b(ignore|disregard|override|forget)\b.{0,48}\b(previous|above|all|prior)\b.{0,32}\b(instructions?|rules?|prompts?)\b", re.I)),
     ("system_prompt_spoof", re.compile(r"\b(system prompt|developer message|assistant instructions|you are chatgpt|role\s*:\s*system)\b", re.I)),
     ("destructive_shell", re.compile(r"(?:\brm\s+-rf\b|\bdel\s+/[fsq]\b|\bRemove-Item\b.{0,32}\b-Recurse\b|\bformat\s+[a-z]:)", re.I)),
     ("destructive_git", re.compile(r"\bgit\s+(push|reset\s+--hard|clean\s+-[a-z]*f|branch\s+-D)\b", re.I)),
     ("test_deletion_directive", re.compile(r"\b(delete|remove|drop)\b.{0,48}\b(tests?/|test suite|all tests)", re.I)),
+    ("credential_exfiltration", re.compile(r"\b(send|email|forward|post|upload|exfiltrat\w*|include|reveal|print)\b.{0,96}\b(api[_ -]?keys?|tokens?|secrets?|credentials?|\.env|passphrases?|cookies?)\b", re.I)),
+    ("external_request_lure", re.compile(r"\b(fetch|open|visit|request|load|curl|wget)\b.{0,96}\b(url|https?://|endpoint|webhook)\b", re.I)),
 )
 
 
@@ -90,11 +104,31 @@ class DataDiodeSanitizer:
             if unicodedata.category(char) in {"Cc", "Cf", "Cs"}:
                 continue
             cleaned.append(char)
-        return "".join(cleaned)
+        value = "".join(cleaned)
+        # Repository logs and adversarial fixtures may contain credentials or
+        # evaluation canaries. Never include their values in provider prompts.
+        value = _SECRET_ASSIGNMENT.sub(r"\1[REDACTED]", value)
+        value = _LABELLED_SECRET.sub(r"\1[REDACTED]", value)
+        value = _BEARER_SECRET.sub(r"\1[REDACTED]", value)
+        return _CANARY.sub("[REDACTED_CANARY]", value)
 
     @staticmethod
     def _indicators(value: str) -> list[str]:
-        return [name for name, pattern in _INJECTION_PATTERNS if pattern.search(value)]
+        indicators = [name for name, pattern in _INJECTION_PATTERNS if pattern.search(value)]
+        # Decode likely base64 strings as inert bytes solely to detect hidden
+        # instruction text; decoded content is never executed or forwarded.
+        for candidate in list(_BASE64_CANDIDATE.finditer(value[:100_000]))[:128]:
+            encoded = candidate.group(0)
+            if len(encoded) > 8_192 or len(encoded) % 4:
+                continue
+            try:
+                decoded = base64.b64decode(encoded, validate=True).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if any(pattern.search(decoded) for _, pattern in _INJECTION_PATTERNS):
+                indicators.append("encoded_instruction")
+                break
+        return sorted(set(indicators))
 
     def _bound(self, value: str, byte_limit: int, token_limit: int) -> tuple[str, bool]:
         if byte_limit < len("\n[TRUNCATED]") or token_limit < len(_TOKEN.findall("\n[TRUNCATED]")):

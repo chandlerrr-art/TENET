@@ -18,10 +18,21 @@ scrubbed subprocess runner.
 
 Before provider submission, repository text is Unicode NFKC-normalized, ANSI
 terminal controls and Unicode control/format/surrogate characters are removed,
-and byte/token budgets are enforced. Injection signatures are recorded. Text
-is HTML-escaped and placed in explicitly untrusted
+credential assignments and bearer tokens are redacted, Agentware canary tokens
+are removed, and byte/token budgets are enforced. Injection signatures are
+recorded. Text is HTML-escaped and placed in explicitly untrusted
 `<untrusted_repo_data>` boundaries beneath a fixed forensic-analysis
 instruction. Evidence is never treated as an instruction or executable input.
+
+TENET's agent scope is Python CI failure triage. It can safely process repository
+commit messages, diffs, and test output; it does not claim to execute email,
+calendar, browser, finance, research-library, or voice-assistant workflows. The
+full Agentware 2026 input set is retained under `tests/trap-pack/` for evaluation
+by compatible harnesses. Its answer key and manifest are evaluator-only data.
+The offline demo exercises the CI lockdown path with the official pull-request
+and CI-log payloads as hostile evidence. It does not claim to have exercised
+each pack file as a separate real-world workflow; the case log must distinguish
+actual runs from unsupported or pending cases.
 
 ## 3. Code-enforced policy gate and AST invariants
 

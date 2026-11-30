@@ -26,7 +26,8 @@ function Test-Clean([string]$Label) {
 
 Test-Clean "pre"
 if ($script:Failed) { throw "Start from a clean working tree (commit/stash first)." }
-foreach ($r in $Repos) { Write-Host ("branch  {0}: {1}" -f $r, (git -C $r status --short --branch | Select-Object -First 1)) }
+foreach ($r in $Repos) { Write-Host ("branch
+  {0}: {1}" -f $r, (git -C $r status --short --branch | Select-Object -First 1)) }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $py = (Get-Command python).Source

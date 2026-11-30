@@ -39,7 +39,7 @@ rejected instead of being treated as a linear history.
   variables removed by default. The agent does not give repository code a
   model-provider key.
 - Repository evidence is passive text, normalized, control-stripped, bounded,
-  escaped, and framed before it reaches a diagnoser.
+  credential/canary-redacted, escaped, and framed before it reaches a diagnoser.
 - The model cannot execute commands, choose arbitrary write paths, or bypass
   the deterministic policy gate. The gate's only source mutation proposal is
   one `pytest.mark.xfail` decorator on a validated test function.
